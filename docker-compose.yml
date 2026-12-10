@@ -45,6 +45,8 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    ports:
+      - "127.0.0.1:8000:8000"
     depends_on:
       - stellenradar
     restart: unless-stopped
