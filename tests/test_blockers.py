@@ -8,18 +8,19 @@ def _job(**overrides) -> sqlite3.Row:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute(
-        """CREATE TABLE jobs (title_norm TEXT, company_norm TEXT, description TEXT, salary_max INTEGER)"""
+        """CREATE TABLE jobs (title_norm TEXT, company TEXT, company_norm TEXT, description TEXT, salary_max INTEGER)"""
     )
     row = {
         "title_norm": "python entwickler",
+        "company": "Acme",
         "company_norm": "acme",
         "description": "",
         "salary_max": None,
     }
     row.update(overrides)
     conn.execute(
-        "INSERT INTO jobs (title_norm, company_norm, description, salary_max) VALUES (?, ?, ?, ?)",
-        (row["title_norm"], row["company_norm"], row["description"], row["salary_max"]),
+        "INSERT INTO jobs (title_norm, company, company_norm, description, salary_max) VALUES (?, ?, ?, ?, ?)",
+        (row["title_norm"], row["company"], row["company_norm"], row["description"], row["salary_max"]),
     )
     return conn.execute("SELECT * FROM jobs").fetchone()
 
@@ -60,13 +61,13 @@ def test_cpp_match():
 
 def test_randstad_blocked():
     profile = Profile(block_zeitarbeit=True)
-    reasons = pre_blockers(_job(company_norm="randstad deutschland"), profile)
+    reasons = pre_blockers(_job(company="Randstad Deutschland GmbH", company_norm="randstad deutschland"), profile)
     assert "zeitarbeit" in reasons
 
 
 def test_randstad_allowed_when_not_blocking():
     profile = Profile(block_zeitarbeit=False)
-    reasons = pre_blockers(_job(company_norm="randstad deutschland"), profile)
+    reasons = pre_blockers(_job(company="Randstad Deutschland GmbH", company_norm="randstad deutschland"), profile)
     assert "zeitarbeit" not in reasons
 
 
@@ -101,3 +102,51 @@ def test_must_have_skipped_without_description():
     profile = Profile(must_have=["kubernetes"])
     reasons = pre_blockers(_job(description=""), profile)
     assert not any(r.startswith("missing:") for r in reasons)
+
+
+def test_seniority_no_false_positives():
+    profile = Profile(seniority=["mid", "senior"])
+    # "unerfahren" contains "erfahren" but must not classify as senior
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="unerfahrene entwickler"), profile))
+    # "einleitung"/"ableitung" contain "leitung" but are not "lead"
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="einleitung in prozesse"), profile))
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="ableitung von kosten"), profile))
+    # "Sr." is a Spanish honorific, not "senior"
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="sr. python entwickler"), profile))
+
+
+def test_seniority_still_matches_real_signals():
+    # a class outside the profile's seniority is blocked with its reason
+    profile = Profile(seniority=["mid", "senior"])
+    assert "seniority:lead" in pre_blockers(_job(title_norm="leitung fachbereich"), profile)
+    assert "seniority:student" in pre_blockers(_job(title_norm="werkstudent python"), profile)
+    # matching classes are not blocked
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="senior python entwickler"), profile))
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="erfahrener entwickler"), profile))
+
+
+def test_compound_leitung_is_lead_but_einleitung_is_not():
+    profile = Profile(seniority=["mid"])
+    assert "seniority:lead" in pre_blockers(_job(title_norm="teamleitung softwareentwicklung"), profile)
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="einleitung"), profile))
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="weiterleitung von mails"), profile))
+
+
+def test_agency_match_is_whole_word_on_company():
+    profile = Profile(block_zeitarbeit=True)
+    for company in ("Haystack Analytics", "Carwash GmbH"):
+        assert "zeitarbeit" not in pre_blockers(_job(company=company, company_norm=company.lower()), profile)
+    for company in ("Hays AG", "DIS AG"):
+        assert "zeitarbeit" in pre_blockers(_job(company=company, company_norm=company.lower()), profile)
+
+
+def test_must_have_with_sharp_s_matches():
+    desc = "Wir sitzen an der Straße 1 und suchen Verstärkung. " * 8
+    profile = Profile(must_have=["Straße"])
+    assert not any(r.startswith("missing:") for r in pre_blockers(_job(description=desc), profile))
+
+
+def test_seniority_paren_applies_to_the_enclosing_pair_only():
+    profile = Profile(seniority=["mid"])
+    reasons = pre_blockers(_job(title_norm="(m/w/d) senior entwickler (remote)"), profile)
+    assert "seniority:senior" in reasons

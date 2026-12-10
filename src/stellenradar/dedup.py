@@ -17,8 +17,8 @@ UpsertResult = Literal["seen", "attached", "repost", "new"]
 def apply_description(conn: sqlite3.Connection, posting_id: int, text: str) -> None:
     """Store a description on the posting and propagate it to the job when longer.
 
-    When the job's description crosses MIN_DESCRIPTION_CHARS, its assessments
-    are deleted: a title-only assessment must not outlive the real description.
+    When the job's description is replaced, its assessments are deleted: an
+    assessment (or failed attempt) of the old text must not outlive the new one.
     """
     conn.execute("UPDATE postings SET description = ? WHERE id = ?", (text, posting_id))
     row = conn.execute(
@@ -30,8 +30,8 @@ def apply_description(conn: sqlite3.Connection, posting_id: int, text: str) -> N
     job_id, old_desc = row["job_id"], row["old_desc"] or ""
     if len(text) > len(old_desc):
         conn.execute("UPDATE jobs SET description = ? WHERE id = ?", (text, job_id))
-        if len(old_desc) < MIN_DESCRIPTION_CHARS <= len(text):
-            conn.execute("DELETE FROM assessments WHERE job_id = ?", (job_id,))
+        # every stored assessment (including failed ones) is stale
+        conn.execute("DELETE FROM assessments WHERE job_id = ?", (job_id,))
 
 
 def _find_job_match(conn: sqlite3.Connection, p: Posting, cn: dict[str, str]) -> tuple[sqlite3.Row | None, int]:
@@ -47,7 +47,7 @@ def _find_job_match(conn: sqlite3.Connection, p: Posting, cn: dict[str, str]) ->
     best: sqlite3.Row | None = None
     best_ratio = 0.0
     for job in candidates:
-        ratio = fuzz.token_set_ratio(cn["title"], job["title_norm"])
+        ratio = fuzz.token_sort_ratio(cn["title"], job["title_norm"])
         if ratio < 85:
             continue
         job_city = job["city_norm"]
@@ -71,9 +71,12 @@ def upsert_posting(conn: sqlite3.Connection, p: Posting, now: str) -> UpsertResu
         "SELECT * FROM postings WHERE source = ? AND source_id = ?", (p.source, p.source_id)
     ).fetchone()
     if existing is not None:
+        raw_json = json.dumps(p.raw, ensure_ascii=False, default=str) if p.raw else None
+        posted_iso_seen = p.posted_at.isoformat() if p.posted_at else None
         conn.execute(
-            "UPDATE postings SET last_seen_at = ?, status = 'active' WHERE id = ?",
-            (now, existing["id"]),
+            """UPDATE postings SET last_seen_at = ?, status = 'active',
+               raw_json = COALESCE(?, raw_json), posted_at = COALESCE(?, posted_at) WHERE id = ?""",
+            (now, raw_json, posted_iso_seen, existing["id"]),
         )
         if not existing["description"] and p.description:
             apply_description(conn, existing["id"], p.description)
@@ -117,7 +120,7 @@ def upsert_posting(conn: sqlite3.Connection, p: Posting, now: str) -> UpsertResu
             (now, new_first, new_desc, p.salary_min, p.salary_max,
              None if p.remote is None else int(p.remote), p.title, p.company, p.city, job["id"]),
         )
-        if len(old_desc) < MIN_DESCRIPTION_CHARS <= len(new_desc):
+        if new_desc != old_desc:  # the assessments rated the old text
             conn.execute("DELETE FROM assessments WHERE job_id = ?", (job["id"],))
         _insert_posting(conn, p, job["id"], now, posted_iso)
         return result

@@ -23,9 +23,9 @@ uv run stellenradar serve
 
 ## Configuration
 
-- `data/config.yaml` — sources, schedule, scoring weights, LLM and notify settings.
+- `data/config.yaml` — sources, schedule, LLM and notify settings.
 - `data/profile.yaml` — your search profile (titles, must-haves, seniority, languages).
-- `.env` — `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DISCORD_WEBHOOK_URL`.
+- `.env` — `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DISCORD_WEBHOOK_URL`, `FLARESOLVERR_URL` (needed for xing).
 
 The LLM runs through any OpenAI-compatible endpoint (e.g. an on-prem Qwen on vLLM).
 Check it with `uv run stellenradar test-llm`.

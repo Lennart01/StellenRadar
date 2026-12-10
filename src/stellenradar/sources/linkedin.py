@@ -21,7 +21,7 @@ from ..config import LinkedInCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md
 from ..profile import Profile, effective_searches
-from .base import SourceReport
+from .base import SourceReport, pending_detail_rows
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response as LiResponse
@@ -112,6 +112,8 @@ class LinkedInSource:
                 self.report.fetched += len(cards)
                 new_cards = [c for c in cards if str(c.get("data-entity-urn", "")).split(":")[-1] not in seen_ids]
                 for card in new_cards:
+                    if not str(card.get("data-entity-urn", "")):
+                        continue
                     seen_ids.add(str(card.get("data-entity-urn", "")).split(":")[-1])
                     posting = self._map_card(card)
                     if posting is None:
@@ -169,13 +171,7 @@ class LinkedInSource:
 
     def enrich_pending(self, conn: sqlite3.Connection, now: str) -> None:
         """Fill missing descriptions for active LinkedIn postings (rate-limited)."""
-        rows = conn.execute(
-            """SELECT p.id, p.source_id FROM postings p JOIN jobs j ON j.id = p.job_id
-               WHERE p.source = 'linkedin' AND p.status = 'active' AND p.description = ''
-                 AND p.desc_attempts < 3 AND j.description = ''
-               ORDER BY p.first_seen_at DESC, p.id DESC LIMIT ?""",
-            (self._cfg.detail_max_per_run,),
-        ).fetchall()
+        rows = pending_detail_rows(conn, self.name, self._cfg.detail_max_per_run, self.report)
         if not rows:
             return
         ok = 0

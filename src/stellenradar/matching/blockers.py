@@ -22,16 +22,31 @@ _ZEITARBEIT_DESC = re.compile(
 # seniority classification, in this order; first match wins
 _SENIORITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("student", re.compile(r"werkstudent|praktikum|praktikant|\bintern\b|internship|ausbildung|azubi|duales studium|abschlussarbeit|thesis|bachelorand|masterand")),
-    ("lead", re.compile(r"\blead\b|principal|\bstaff\b|head of|leiter|leitung")),
-    ("senior", re.compile(r"senior|\bsr\b|erfahren")),
+    ("lead", re.compile(
+            r"\blead\b|principal|\bstaff\b|head of|leiter"
+            r"|\b(?!(?:ein|ab|an|um|zu|weiter|rohr|strom|über|ueber|wasser|gas|fern|durch)leitung\b)\w*leitung\b"
+        )),
+    ("senior", re.compile(r"senior|\bsr\b(?!\.)|\berfahr")),
     ("junior", re.compile(r"junior|\bjr\b|einsteiger|graduate|trainee|absolvent")),
 ]
 
 LANG_ORDER = {"none": 0, "A1": 1, "A2": 2, "B1": 3, "B2": 4, "C1": 5, "C2": 6, "native": 7}
 
 
+_AGENCY_RE = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(a) for a in STAFFING_AGENCIES) + r")(?!\w)")
+
+
 def _term_pattern(term: str) -> re.Pattern[str]:
-    return re.compile(r"(?<![\w])" + re.escape(term) + r"(?![\w])", re.IGNORECASE)
+    return re.compile(r"(?<![\w])" + re.escape(term.casefold()) + r"(?![\w])", re.IGNORECASE)
+
+
+def _in_parens(s: str, start: int, end: int) -> bool:
+    """True when s[start:end] sits inside an enclosing (...) pair."""
+    open_ = s.rfind("(", 0, start)
+    close_before = s.rfind(")", 0, start)
+    close = s.find(")", end)
+    open_after = s.find("(", end)
+    return open_ > close_before and close != -1 and (open_after == -1 or close < open_after)
 
 
 def _classify_seniority(title_norm: str) -> tuple[set[str], bool]:
@@ -41,10 +56,7 @@ def _classify_seniority(title_norm: str) -> tuple[set[str], bool]:
         if not m:
             continue
         start, end = m.span()
-        before = title_norm[:start]
-        after = title_norm[end:]
-        in_parens = "(" in before and ")" in after
-        if in_parens:
+        if _in_parens(title_norm, start, end):
             return {cls, "mid"}, True
         return {cls}, True
     return set(), False
@@ -59,7 +71,7 @@ def pre_blockers(job: sqlite3.Row, profile: Profile) -> list[str]:
 
     # zeitarbeit
     if profile.block_zeitarbeit and (
-        any(agency in company_norm for agency in STAFFING_AGENCIES) or _ZEITARBEIT_DESC.search(description)
+        _AGENCY_RE.search((job["company"] or "").casefold()) or _ZEITARBEIT_DESC.search(description)
     ):
         reasons.append("zeitarbeit")
 

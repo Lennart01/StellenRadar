@@ -26,8 +26,8 @@
 </table>
 {% if total_pages > 1 %}
 <p>
-  {% if page > 1 %}<a href="#" hx-get="/jobs?page={{ page - 1 }}&q={{ filters.q }}&min_score={{ filters.min_score }}&source={{ filters.source }}&status={{ filters.status }}&sort={{ filters.sort }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">&laquo; prev</a>{% endif %}
+  {% if page > 1 %}<a href="#" hx-get="/jobs?page={{ page - 1 }}&q={{ filters.q|urlencode }}&min_score={{ '' if filters.min_score is none else filters.min_score|urlencode }}&source={{ filters.source|urlencode }}&status={{ filters.status|urlencode }}&sort={{ filters.sort|urlencode }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">&laquo; prev</a>{% endif %}
   page {{ page }} / {{ total_pages }}
-  {% if page < total_pages %}<a href="#" hx-get="/jobs?page={{ page + 1 }}&q={{ filters.q }}&min_score={{ filters.min_score }}&source={{ filters.source }}&status={{ filters.status }}&sort={{ filters.sort }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">next &raquo;</a>{% endif %}
+  {% if page < total_pages %}<a href="#" hx-get="/jobs?page={{ page + 1 }}&q={{ filters.q|urlencode }}&min_score={{ '' if filters.min_score is none else filters.min_score|urlencode }}&source={{ filters.source|urlencode }}&status={{ filters.status|urlencode }}&sort={{ filters.sort|urlencode }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">next &raquo;</a>{% endif %}
 </p>
 {% endif %}

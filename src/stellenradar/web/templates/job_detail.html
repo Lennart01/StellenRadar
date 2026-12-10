@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ job.title }} — StellenRadar{% endblock %}
 {% block content %}
+<div id="job-detail">
 <h1>{{ job.title }}</h1>
 <p>
   <strong>{{ job.company }}</strong>
@@ -74,7 +75,7 @@
 <p>Stage: <span class="stage-pill {{ application.stage }}">{{ application.stage }}</span>
   {% if application.applied_at %} · applied {{ application.applied_at }}{% endif %}</p>
 {% endif %}
-<form hx-post="/jobs/{{ job.id }}/stage" hx-target="#job-detail-actions" hx-swap="outerHTML">
+<form hx-post="/jobs/{{ job.id }}/stage" hx-target="#job-detail" hx-select="#job-detail" hx-swap="outerHTML">
   <label>Stage
     <select name="stage">
       {% for s in stages %}
@@ -85,12 +86,12 @@
   <button type="submit">Set stage</button>
 </form>
 
-<form hx-post="/jobs/{{ job.id }}/notes" hx-target="#job-detail-actions" hx-swap="outerHTML">
+<form hx-post="/jobs/{{ job.id }}/notes" hx-target="#job-detail" hx-select="#job-detail" hx-swap="outerHTML">
   <label>Notes <textarea name="notes" rows="3">{{ application.notes if application else '' }}</textarea></label>
   <button type="submit">Save notes</button>
 </form>
 
-<form hx-post="/jobs/{{ job.id }}/hide" hx-target="#job-detail-actions" hx-swap="outerHTML">
+<form hx-post="/jobs/{{ job.id }}/hide" hx-target="#job-detail" hx-select="#job-detail" hx-swap="outerHTML">
   <button type="submit">{% if job.hidden %}Unhide{% else %}Hide{% endif %} job</button>
 </form>
 
@@ -122,5 +123,5 @@
   {% endif %}
 </div>
 
-<div id="job-detail-actions"></div>
+</div>
 {% endblock %}

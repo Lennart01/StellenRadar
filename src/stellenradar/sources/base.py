@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from typing import Protocol
 import httpx
 
 from ..config import AppConfig, Settings
-from ..models import Posting, SourceKind
+from ..models import MAX_DESC_ATTEMPTS, Posting, SourceKind
 from ..normalize import norm_city
 from ..profile import Profile
 
@@ -31,9 +32,31 @@ class SourceReport:
     """Per-run fetch accounting filled by every source adapter."""
 
     fetched: int = 0  # raw items returned by the source before any filtering
-    yielded: int = 0  # postings actually emitted
+    yielded: int = 0  # postings actually emitted (dedup/classification happens later in the pipeline)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    truncated: bool = False  # crawl stopped at max_pages with more results pending
+
+
+def pending_detail_rows(conn: sqlite3.Connection, source: str, limit: int, report: SourceReport) -> list[sqlite3.Row]:
+    """Active postings of `source` still missing a description, oldest first.
+
+    Appends a warning to `report` when more rows are pending than `limit` allows.
+    """
+    where = (
+        "FROM postings p JOIN jobs j ON j.id = p.job_id "
+        "WHERE p.source = ? AND p.status = 'active' AND p.description = '' "
+        "AND p.desc_attempts < ? AND j.description = ''"
+    )
+    rows = conn.execute(
+        f"SELECT p.id, p.url, p.source_id {where} ORDER BY p.id ASC LIMIT ?",
+        (source, MAX_DESC_ATTEMPTS, limit),
+    ).fetchall()
+    if rows:
+        total = conn.execute(f"SELECT COUNT(*) {where}", (source, MAX_DESC_ATTEMPTS)).fetchone()[0]
+        if total > len(rows):
+            report.warnings.append(f"{source}: {total - len(rows)} more descriptions pending")
+    return rows
 
 
 class Source(Protocol):
@@ -107,18 +130,43 @@ def is_germany(location_raw: str, profile: Profile) -> bool:
 
 
 def build_sources(
-    cfg: AppConfig, settings: Settings, client: httpx.Client, has_description: Callable[[str], bool] | None = None
+    cfg: AppConfig,
+    settings: Settings,
+    client: httpx.Client,
+    detail_attempts: Callable[[str, str], int | None] | None = None,
 ) -> list[Source]:
-    """Instantiate enabled sources only."""
+    """Instantiate enabled sources only.
+
+    `detail_attempts(source, source_id)` tells API sources whether a detail fetch
+    is still needed: None when the posting is stored with a non-empty
+    description, else the stored desc_attempts (0 for an unstored posting).
+    """
     sources: list[Source] = []
-    from . import arbeitsagentur, greenhouse, jobspy_source, lever, linkedin, personio
+    from . import (
+        arbeitsagentur,
+        greenhouse,
+        jobspy_source,
+        karriere_bw,
+        lever,
+        linkedin,
+        personio,
+        stellenanzeigen,
+        xing,
+    )
 
     if cfg.sources.arbeitsagentur.enabled:
-        sources.append(arbeitsagentur.ArbeitsagenturSource(client, cfg.sources.arbeitsagentur, has_description))
+        sources.append(arbeitsagentur.ArbeitsagenturSource(client, cfg.sources.arbeitsagentur, detail_attempts))
+    if cfg.sources.karriere_bw.enabled:
+        sources.append(karriere_bw.KarriereBwSource(client, cfg.sources.karriere_bw, detail_attempts))
     if cfg.sources.jobspy.enabled:
         sources.append(jobspy_source.JobSpySource(cfg.sources.jobspy))
     if cfg.sources.linkedin.enabled:
         sources.append(linkedin.LinkedInSource(cfg.sources.linkedin))
+    if cfg.sources.stellenanzeigen.enabled:
+        sources.append(stellenanzeigen.StellenanzeigenSource(cfg.sources.stellenanzeigen))
+    if cfg.sources.xing.enabled:
+        flaresolverr_url = settings.FLARESOLVERR_URL or cfg.sources.xing.flaresolverr_url
+        sources.append(xing.XingSource(cfg.sources.xing, flaresolverr_url))
     if cfg.sources.greenhouse.enabled:
         sources.append(greenhouse.GreenhouseSource(client, cfg.sources.greenhouse))
     if cfg.sources.lever.enabled:

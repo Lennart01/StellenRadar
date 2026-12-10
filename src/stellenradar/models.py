@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 MIN_DESCRIPTION_CHARS = 200
+MAX_DESC_ATTEMPTS = 3  # detail-fetch attempts per posting before giving up
 
 
 class SourceKind(StrEnum):
@@ -18,7 +19,7 @@ class SourceKind(StrEnum):
 
 
 class Posting(BaseModel):
-    source: str  # arbeitsagentur|indeed|linkedin|greenhouse|lever|personio
+    source: str  # arbeitsagentur|indeed|linkedin|greenhouse|lever|personio|xing|karriere_bw|stellenanzeigen
     source_kind: SourceKind
     source_id: str
     url: str
@@ -32,5 +33,4 @@ class Posting(BaseModel):
     posted_at: date | None = None
     salary_min: int | None = None
     salary_max: int | None = None
-    is_agency: bool | None = None
     raw: dict[str, Any] = Field(default_factory=dict)

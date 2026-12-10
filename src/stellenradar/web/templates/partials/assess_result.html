@@ -1,1 +1,1 @@
-<p>Assessment done{% if success %}: fit score {{ score }}{% else %}: failed (see log){% endif %}.</p>
+<p>Assessment done{% if success %}: fit score {{ score }}{% else %}: failed{% if message %}: {{ message }}{% else %} (see log){% endif %}{% endif %}.</p>

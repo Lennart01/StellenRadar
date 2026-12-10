@@ -4,7 +4,9 @@
 <progress value="{{ pct }}" max="100"></progress>
 {% elif total %}
 <p>Done: {{ ok }} assessed{% if errors %}, {{ errors }} failed{% endif %}. <a href="/">View jobs</a></p>
+{% if error %}<p class="meta">Batch failed: {{ error }}</p>{% endif %}
 {% else %}
+{% if error %}<p class="meta">Batch failed: {{ error }}</p>{% endif %}
 <p>No unrated jobs to assess.</p>
 {% endif %}
 </div>

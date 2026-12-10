@@ -1,0 +1,246 @@
+"""Web UI regression tests (FastAPI TestClient)."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from stellenradar import db, util
+from stellenradar.web.app import create_app
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch) -> TestClient:
+    # keep .env out of the picture: no LLM, isolated data dir
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    monkeypatch.setenv("LLM_MODEL", "")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    with TestClient(create_app()) as c:
+        yield c
+
+
+def _conn(client: TestClient) -> sqlite3.Connection:
+    from stellenradar.config import Settings
+
+    return db.connect(util.db_path(Settings()))
+
+def _seed_job(conn: sqlite3.Connection, title: str = "Python Entwickler", company: str = "Acme") -> int:
+    cur = conn.execute(
+        """INSERT INTO jobs (fingerprint, title, company, title_norm, company_norm,
+                             first_seen_at, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            f"fp-{title}-{company}",
+            title,
+            company,
+            title.lower(),
+            company.lower(),
+            datetime.now(UTC).isoformat(timespec="seconds"),
+            datetime.now(UTC).isoformat(timespec="seconds"),
+        ),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_stage_missing_job_returns_404(client: TestClient) -> None:
+    resp = client.post("/jobs/999/stage", data={"stage": "applied"})
+    assert resp.status_code == 404
+
+
+def test_notes_missing_job_returns_404(client: TestClient) -> None:
+    resp = client.post("/jobs/999/notes", data={"notes": "hi"})
+    assert resp.status_code == 404
+
+
+def test_cover_letter_save_missing_job_returns_404(client: TestClient) -> None:
+    resp = client.post("/jobs/999/cover-letter/save", data={"cover_letter": "x"})
+    assert resp.status_code == 404
+
+
+def test_stage_valid_job_succeeds(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        job_id = _seed_job(conn)
+    finally:
+        conn.close()
+    resp = client.post(f"/jobs/{job_id}/stage", data={"stage": "applied"})
+    assert resp.status_code == 200
+    conn = _conn(client)
+    try:
+        row = conn.execute("SELECT stage FROM applications WHERE job_id = ?", (job_id,)).fetchone()
+        assert row["stage"] == "applied"
+    finally:
+        conn.close()
+
+
+def test_runs_trigger_reports_in_progress(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        conn.execute(
+            "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
+            (datetime.now(UTC).isoformat(timespec="seconds"),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    resp = client.post("/runs")
+    assert resp.status_code == 200
+    assert "already in progress" in resp.text
+
+
+def test_pagination_links_are_url_encoded(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        for i in range(60):  # > PAGE_SIZE (50) -> 2 pages
+            _seed_job(conn, title=f"Job {i}", company=f"Company {i}")
+    finally:
+        conn.close()
+    resp = client.get("/jobs", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    # pagination hrefs must carry the (empty) filters URL-encoded, not raw
+    assert "q=&" in resp.text
+    assert "q=C++" not in resp.text
+    # a query that still matches the seeded jobs keeps pagination visible
+    resp2 = client.get("/jobs", params={"q": "Job"}, headers={"HX-Request": "true"})
+    assert resp2.status_code == 200
+    assert "q=Job" in resp2.text
+    # a query that still matches the seeded jobs keeps pagination visible
+    resp3 = client.get("/jobs", params={"q": "Job", "sort": "newest"}, headers={"HX-Request": "true"})
+    assert resp3.status_code == 200
+    assert "q=Job" in resp3.text
+
+def _job_detail_ctx(client: TestClient) -> int:
+    conn = _conn(client)
+    try:
+        return _seed_job(conn)
+    finally:
+        conn.close()
+
+
+def test_job_detail_actions_swap_the_whole_detail_block(client: TestClient) -> None:
+    job_id = _job_detail_ctx(client)
+    resp = client.get(f"/jobs/{job_id}")
+    assert resp.status_code == 200
+    assert 'hx-select="#job-detail"' in resp.text
+    assert "job-detail-actions" not in resp.text
+
+
+def test_hide_returns_the_detail_block_with_the_hidden_chip(client: TestClient) -> None:
+    job_id = _job_detail_ctx(client)
+    resp = client.post(f"/jobs/{job_id}/hide", headers={"HX-Target": "job-detail", "HX-Request": "true"})
+    assert resp.status_code == 200
+    assert 'id="job-detail"' in resp.text
+    assert ">hidden<" in resp.text
+
+
+def test_nan_min_score_is_ignored_and_huge_page_is_clamped(client: TestClient) -> None:
+    _job_detail_ctx(client)
+    resp = client.get("/jobs", params={"min_score": "nan"}, headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    assert "Python Entwickler" in resp.text
+    resp = client.get("/jobs", params={"page": "99999999999999999999"}, headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+
+
+def test_ghost_checkbox_follows_the_last_explicit_choice(client: TestClient) -> None:
+    unchecked = client.get("/", params={"show_ghost": "0"})
+    assert 'name="show_ghost" value="1" >' in unchecked.text
+    checked = client.get("/?show_ghost=1&show_ghost=0")
+    assert 'name="show_ghost" value="1" checked>' in checked.text
+    default = client.get("/")
+    assert 'name="show_ghost" value="1" checked>' in default.text
+
+
+def test_healthz(client: TestClient) -> None:
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.text == "ok"
+
+
+def test_schedule_uses_the_configured_timezone(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    (tmp_path / "config.yaml").write_text(
+        "schedule: {cron: '0 7 * * *', timezone: America/New_York}\n", encoding="utf-8"
+    )
+    with TestClient(create_app()) as c:
+        trigger = c.app.state.scheduler.get_job("stellenradar-run").trigger
+        assert str(trigger.timezone) == "America/New_York"
+
+
+def test_startup_fails_runs_left_running_by_a_dead_process(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    app = create_app()
+    conn = db.connect(tmp_path / "stellenradar.db")
+    conn.execute(
+        "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
+        (datetime.now(UTC).isoformat(timespec="seconds"),),
+    )
+    conn.commit()
+    with TestClient(app):
+        row = conn.execute("SELECT status, errors_json FROM runs").fetchone()
+    conn.close()
+    assert row["status"] == "failed"
+    assert "orphaned" in row["errors_json"]
+
+
+def test_cover_letter_does_not_overwrite_a_saved_letter(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "m")
+    monkeypatch.setattr("stellenradar.llm.cover_letter.generate", lambda *a, **k: "generated letter")
+    with TestClient(create_app()) as c:
+        conn = _conn(c)
+        try:
+            job_id = _seed_job(conn)
+            conn.execute(
+                "INSERT INTO applications (job_id, stage, notes, cover_letter, updated_at)"
+                " VALUES (?, 'interested', '', 'my saved letter', 'now')",
+                (job_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        (tmp_path / "profile.yaml").write_text("target_titles: [Python]\n", encoding="utf-8")
+        resp = c.post(f"/jobs/{job_id}/cover-letter")
+        assert "generated letter" in resp.text
+        assert "Not saved" in resp.text
+        conn = _conn(c)
+        try:
+            saved = conn.execute("SELECT cover_letter FROM applications WHERE job_id = ?", (job_id,)).fetchone()[0]
+        finally:
+            conn.close()
+        assert saved == "my saved letter"
+
+
+def test_startup_rescores_after_an_orphaned_run(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    monkeypatch.setenv("LLM_MODEL", "")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    (tmp_path / "profile.yaml").write_text("exclude_title_keywords: [Leitung]\n", encoding="utf-8")
+    from stellenradar.config import Settings
+
+    conn = db.connect(util.db_path(Settings()))
+    db.migrate(conn)
+    job_id = _seed_job(conn, title="Kita-Leitung (w/m/d)")
+    conn.execute(
+        "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
+        (datetime.now(UTC).isoformat(timespec="seconds"),),
+    )
+    conn.commit()
+    with TestClient(create_app()):
+        pass
+    row = conn.execute("SELECT blocked_reasons, keyword_score FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    run = conn.execute("SELECT status FROM runs").fetchone()
+    conn.close()
+    assert "excluded_title:Leitung" in row["blocked_reasons"]
+    assert row["keyword_score"] is not None
+    assert run["status"] == "failed"

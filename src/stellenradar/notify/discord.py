@@ -27,7 +27,7 @@ def _embed_for(job: sqlite3.Row, summary: str, sources: list[str]) -> dict:
         "url": job["_url"] or "",
         "description": f"**{job['company']}** · {job['city']}\n{summary}"[:4096],
         "color": 0x2ECC71 if final >= 85 else 0xF1C40F,
-        "footer": {"text": footer},
+        "footer": {"text": footer[:256]},
     }
 
 
@@ -48,6 +48,8 @@ def _select(conn: sqlite3.Connection, cfg: AppConfig) -> list[sqlite3.Row]:
 
 
 def _post_chunk(client: httpx.Client, webhook_url: str, embeds: list[dict]) -> bool:
+    if not embeds:
+        return False
     payload = {"username": "StellenRadar", "embeds": embeds}
     for attempt in range(2):
         try:
@@ -60,7 +62,7 @@ def _post_chunk(client: httpx.Client, webhook_url: str, embeds: list[dict]) -> b
                 retry_after = float(resp.json().get("retry_after", 1))
             except (ValueError, AttributeError):
                 retry_after = 1.0
-            time.sleep(min(retry_after, 10))
+            time.sleep(max(0.0, min(retry_after, 10)))
             continue
         if 200 <= resp.status_code < 300:
             return True

@@ -4,13 +4,27 @@ from pathlib import Path
 import httpx
 import respx
 
-from stellenradar.config import ArbeitsagenturCfg, GreenhouseCfg, LeverCfg, PersonioCfg
+from stellenradar.config import (
+    ArbeitsagenturCfg,
+    GreenhouseCfg,
+    KarriereBwCfg,
+    LeverCfg,
+    PersonioCfg,
+    StellenanzeigenCfg,
+    XingCfg,
+)
+from stellenradar.dedup import upsert_posting
+from stellenradar.models import Posting, SourceKind
 from stellenradar.profile import Profile
+from stellenradar.sources import karriere_bw as karriere_bw_mod
 from stellenradar.sources import make_http_client
 from stellenradar.sources.arbeitsagentur import SEARCH_URL, ArbeitsagenturSource
 from stellenradar.sources.greenhouse import GreenhouseSource
+from stellenradar.sources.karriere_bw import KarriereBwSource
 from stellenradar.sources.lever import LeverSource
 from stellenradar.sources.personio import PersonioSource
+from stellenradar.sources.stellenanzeigen import StellenanzeigenSource
+from stellenradar.sources.xing import XingSource
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROFILE = Profile(
@@ -172,3 +186,534 @@ def test_is_germany_rules():
     assert is_germany("Berlin, Germany", profile) is True
     assert is_germany("Karlsruhe or Stuttgart", profile) is True
     assert is_germany("Madrid, Spain", profile) is False
+
+
+def test_is_germany_region_parentheticals():
+    from stellenradar.sources.base import is_germany
+
+    profile = Profile(locations=[{"wo": "Karlsruhe", "umkreis_km": 25}])
+    # state/region qualifiers are stripped; the city itself matches
+    assert is_germany("Karlsruhe (Baden)", profile) is True
+    assert is_germany("München (Oberbayern)", profile) is True
+    # city-distinguishing qualifiers must NOT be stripped
+    assert is_germany("Frankfurt (Oder)", profile) is False
+    # whole-string fallback survives a comma split ("Halle (Saale)" -> "saale")
+    assert is_germany("Halle, Germany", profile) is True
+
+# --- karriere_bw -------------------------------------------------------------
+
+
+@respx.mock
+def test_karriere_bw_pages_until_has_next_false(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    pages = {"1": json.loads(_load("karriere_bw_page1.json")), "2": json.loads(_load("karriere_bw_page2.json"))}
+    respx.get(karriere_bw_mod.API_URL).mock(
+        side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]])
+    )
+    src = KarriereBwSource(make_http_client(), KarriereBwCfg())
+    postings = list(src.fetch(PROFILE))
+    expected = sum(len(p["listings"]) for p in pages.values())
+    assert len(postings) == expected == 10
+    for p in postings:
+        assert p.title and p.company and p.url and p.source_id
+        assert p.source == "karriere_bw" and p.source_kind == SourceKind.api
+    first = postings[0]
+    assert first.company == "Regierungspräsidium Tübingen"
+    assert first.city == first.location_raw == "Tübingen"
+    assert "Vergütung: E10" in first.description and "Bewerbungsfrist: 3. Januar 2027" in first.description
+    assert src.report.errors == []
+    assert src.report.fetched == src.report.yielded == 10
+    assert len(respx.calls) == 2
+
+
+@respx.mock
+def test_karriere_bw_error_mid_crawl_is_recorded_as_partial(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    page1 = json.loads(_load("karriere_bw_page1.json"))
+    respx.get(karriere_bw_mod.API_URL).mock(
+        side_effect=lambda request: httpx.Response(200, json=page1) if request.url.params["page"] == "1"
+        else httpx.Response(500)
+    )
+    src = KarriereBwSource(make_http_client(), KarriereBwCfg())
+    postings = list(src.fetch(PROFILE))
+    assert len(postings) == 5
+    assert len(src.report.errors) == 1 and "page 2" in src.report.errors[0]
+
+
+@respx.mock
+def test_karriere_bw_max_pages_cap_is_an_error(monkeypatch):
+    # an incomplete crawl must not look healthy: absent postings would be marked gone
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    respx.get(karriere_bw_mod.API_URL).mock(
+        return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page1.json")))
+    )
+    src = KarriereBwSource(make_http_client(), KarriereBwCfg(max_pages=2))
+    list(src.fetch(PROFILE))
+    assert any("max_pages=2" in e for e in src.report.errors)
+
+
+@respx.mock
+def test_karriere_bw_enrich_replaces_summary_and_skips_stored(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    respx.get(karriere_bw_mod.API_URL).mock(
+        return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page2.json")))
+    )
+    detail = respx.get(url__startswith="https://karriere.baden-wuerttemberg.de/de/").mock(
+        return_value=httpx.Response(200, text=_load("karriere_bw_detail.html"))
+    )
+    stored = {("karriere_bw", "3710")}
+    src = KarriereBwSource(
+        make_http_client(), KarriereBwCfg(), lambda source, sid: None if (source, sid) in stored else 0
+    )
+    postings = list(src.fetch(PROFILE))
+    src.enrich_descriptions(postings)
+    by_id = {p.source_id: p for p in postings}
+    assert detail.call_count == 4  # the stored posting is skipped
+    assert "Aufgaben" in by_id["3709"].description and len(by_id["3709"].description) > 1000
+    assert "Impressum" not in by_id["3709"].description  # only the <article> is used
+    assert "Vergütung: " in by_id["3710"].description  # untouched listing summary
+
+
+@respx.mock
+def test_karriere_bw_enrich_failure_leaves_description_empty_for_retry(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    respx.get(karriere_bw_mod.API_URL).mock(
+        return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page2.json")))
+    )
+    respx.get(url__startswith="https://karriere.baden-wuerttemberg.de/de/").mock(return_value=httpx.Response(500))
+    src = KarriereBwSource(make_http_client(), KarriereBwCfg())
+    postings = list(src.fetch(PROFILE))
+    src.enrich_descriptions(postings)
+    assert all(p.description == "" for p in postings)
+    assert len(src.report.warnings) == 5
+
+
+# --- stellenanzeigen ---------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, status: int, text: str = "") -> None:
+        self.status_code = status
+        self.text = text
+        self.headers: dict[str, str] = {}
+
+
+class _FakeSession:
+    """Scripted curl_cffi session: one (status, body) per request, last entry repeats."""
+
+    def __init__(self, script: list[tuple[int, str]]) -> None:
+        self._script = list(script)
+        self.calls: list[tuple[str, dict]] = []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append((url, params or {}))
+        status, body = self._script.pop(0) if len(self._script) > 1 else self._script[0]
+        return _FakeResponse(status, body)
+
+    def close(self):
+        pass
+
+
+SA_PROFILE = Profile(target_titles=["Redakteur"], locations=[{"wo": "Pforzheim", "umkreis_km": 50}])
+
+
+def _stellenanzeigen(monkeypatch, session: _FakeSession, **cfg) -> StellenanzeigenSource:
+    monkeypatch.setattr("stellenradar.sources.stellenanzeigen.time.sleep", lambda *_: None)
+    src = StellenanzeigenSource(StellenanzeigenCfg(**cfg))
+    src._new_session = lambda: session
+    return src
+
+
+def test_stellenanzeigen_keeps_profile_city_and_drops_others(monkeypatch):
+    # the same page is served for page 1 and 2: page 2 has no new cards, so paging stops
+    session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
+    src = _stellenanzeigen(monkeypatch, session)
+    postings = list(src.fetch(SA_PROFILE))
+    assert [p.source_id for p in postings] == ["sde-132488"]
+    p = postings[0]
+    assert p.company == "J. Esslinger GmbH & Co. KG"
+    assert p.title == "Online-Redakteur (m/w/d)"
+    assert p.city == "Pforzheim"
+    assert p.url == "https://www.stellenanzeigen.de/job/online-redakteur-m-w-d-pforzheim-sde-132488/"
+    assert p.source_kind == SourceKind.scraper
+    assert len(session.calls) == 2
+    assert session.calls[0][1] == {"fulltext": "Redakteur", "page": 1}
+    assert src.report.fetched == 14  # 7 cards on each of the two pages
+    assert src.report.yielded == 1
+    assert src.report.errors == []
+
+
+def test_stellenanzeigen_cfg_cities_extend_the_filter(monkeypatch):
+    session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
+    src = _stellenanzeigen(monkeypatch, session, cities=["Karlsruhe", "Mühlacker"])
+    postings = list(src.fetch(SA_PROFILE))
+    cities = {p.city for p in postings}
+    assert {"Pforzheim", "Karlsruhe", "Mühlacker"} <= cities
+    assert not cities & {"Nordhorn", "Hamburg", "München"}
+    ids = [p.source_id for p in postings]
+    assert len(ids) == len(set(ids))
+
+
+def test_stellenanzeigen_id_is_job_id_not_city_digits(monkeypatch):
+    # slug ".../pr-redakteur-m-w-d-nordhorn-16428433/": the id is 16428433, not "nordhorn-16428433"
+    session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
+    src = _stellenanzeigen(monkeypatch, session, cities=["Nordhorn"])
+    ids = {p.source_id for p in src.fetch(SA_PROFILE)}
+    assert "16428433" in ids
+
+
+def test_stellenanzeigen_cloudflare_challenge_stops_source(monkeypatch):
+    challenge = "<html><title>Attention Required! | Cloudflare</title></html>"
+    for status in (403, 200):
+        session = _FakeSession([(status, challenge)])
+        src = _stellenanzeigen(monkeypatch, session)
+        assert list(src.fetch(SA_PROFILE)) == []
+        assert len(session.calls) == 1
+        assert len(src.report.errors) == 1
+        assert src.report.errors[0].startswith("stellenanzeigen: blocked by Cloudflare")
+
+
+def _seed_stellenanzeigen(conn, now) -> int:
+    upsert_posting(
+        conn,
+        Posting(
+            source="stellenanzeigen",
+            source_kind=SourceKind.scraper,
+            source_id="sde-132488",
+            url="https://www.stellenanzeigen.de/job/online-redakteur-m-w-d-pforzheim-sde-132488/",
+            title="Online-Redakteur (m/w/d)",
+            company="J. Esslinger GmbH & Co. KG",
+            city="Pforzheim",
+        ),
+        now,
+    )
+    return conn.execute("SELECT id FROM postings").fetchone()[0]
+
+
+def test_stellenanzeigen_enrich_pending_reads_ad_iframe(conn, now, monkeypatch):
+    posting_id = _seed_stellenanzeigen(conn, now)
+    session = _FakeSession([(200, _load("stellenanzeigen_detail.html")), (200, _load("stellenanzeigen_iframe.html"))])
+    src = _stellenanzeigen(monkeypatch, session)
+    src.enrich_pending(conn, now)
+    desc = conn.execute("SELECT description FROM postings WHERE id = ?", (posting_id,)).fetchone()[0]
+    assert "Das bringst du mit" in desc and len(desc) > 200
+    assert "relaxx.center/t.png" not in desc  # tracking pixel removed
+    assert conn.execute("SELECT description FROM jobs").fetchone()[0] == desc
+    # the iframe URL comes from the detail page's iframe src (absolute, with its query)
+    assert session.calls[1][0].startswith("https://www.stellenanzeigen.de/api/jobs/iframe/?jobId=SDE-132488")
+
+
+def test_stellenanzeigen_enrich_without_iframe_burns_attempt_but_block_does_not(conn, now, monkeypatch):
+    posting_id = _seed_stellenanzeigen(conn, now)
+    src = _stellenanzeigen(monkeypatch, _FakeSession([(200, "<html><main>nav only</main></html>")]))
+    src.enrich_pending(conn, now)
+    assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 1
+    src = _stellenanzeigen(monkeypatch, _FakeSession([(403, "<title>Attention Required! | Cloudflare</title>")]))
+    src.enrich_pending(conn, now)
+    assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 1
+
+
+# --- xing --------------------------------------------------------------------
+
+FLARE_URL = "http://localhost:8191/v1"
+XING_PROFILE = Profile(target_titles=["Redakteur"], locations=[{"wo": "Stuttgart", "umkreis_km": 50}])
+
+
+def _flare_ok(html: str) -> httpx.Response:
+    return httpx.Response(200, json={"status": "ok", "solution": {"status": 200, "response": html}})
+
+
+def _flare_error() -> httpx.Response:
+    return httpx.Response(500, json={"status": "error", "message": "Error solving the challenge. Timeout"})
+
+
+@respx.mock
+def test_xing_maps_native_cards_and_skips_external(monkeypatch):
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    route = respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_search.html")))
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    postings = list(src.fetch(XING_PROFILE))
+    assert [p.source_id for p in postings] == ["xing-159110187", "xing-159057200"]
+    first, second = postings
+    assert first.title == "Crossmedia Redakteur (m/w/d)"
+    assert first.company == "Staatliche Toto-Lotto GmbH Baden-Württemberg"
+    assert first.city == "Stuttgart" == first.location_raw
+    assert first.url == "https://www.xing.com/jobs/stuttgart-crossmedia-redakteur-159110187"
+    assert first.source == "xing" and first.source_kind == SourceKind.scraper
+    assert second.city == "Pforzheim"
+    assert src.report.fetched == 3 and src.report.yielded == 2
+    assert "xing: 1 external partner cards skipped" in src.report.warnings
+    assert src.report.errors == []
+    # one request (3 cards < 20 per page ends paging), asking FlareSolverr for the search URL
+    assert route.call_count == 1
+    body = json.loads(route.calls[0].request.content)
+    assert body["cmd"] == "request.get"
+    assert body["url"] == "https://www.xing.com/jobs/search?keywords=Redakteur&location=Stuttgart&radius=50&page=1"
+
+
+@respx.mock
+def test_xing_flaresolverr_error_yields_nothing_and_one_error():
+    respx.post(FLARE_URL).mock(return_value=_flare_error())
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    assert list(src.fetch(XING_PROFILE)) == []
+    assert len(src.report.errors) == 1
+    assert src.report.errors[0].startswith("xing: flaresolverr ")
+
+
+@respx.mock
+def test_xing_target_http_error_is_a_failure():
+    respx.post(FLARE_URL).mock(
+        return_value=httpx.Response(200, json={"status": "ok", "solution": {"status": 403, "response": "x"}})
+    )
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    assert list(src.fetch(XING_PROFILE)) == []
+    assert len(src.report.errors) == 1
+
+
+def _seed_xing(conn, now) -> int:
+    upsert_posting(
+        conn,
+        Posting(
+            source="xing",
+            source_kind=SourceKind.scraper,
+            source_id="xing-159057200",
+            url="https://www.xing.com/jobs/pforzheim-online-redakteur-159057200",
+            title="Online-Redakteur (m/w/d)",
+            company="J. Esslinger GmbH & Co. KG",
+            city="Pforzheim",
+        ),
+        now,
+    )
+    return conn.execute("SELECT id FROM postings").fetchone()[0]
+
+
+@respx.mock
+def test_xing_enrich_pending_writes_description_and_posted_at(conn, now):
+    posting_id = _seed_xing(conn, now)
+    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    src.enrich_pending(conn, now)
+    row = conn.execute("SELECT description, posted_at FROM postings WHERE id = ?", (posting_id,)).fetchone()
+    assert len(row["description"]) > 200 and "Verstärke unser Team" in row["description"]
+    assert row["posted_at"] == "2026-12-06"
+    assert conn.execute("SELECT description FROM jobs").fetchone()[0] == row["description"]
+
+
+@respx.mock
+def test_xing_enrich_flaresolverr_failure_does_not_burn_attempts_but_missing_json_ld_does(conn, now):
+    posting_id = _seed_xing(conn, now)
+    route = respx.post(FLARE_URL).mock(return_value=_flare_error())
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    src.enrich_pending(conn, now)
+    attempts = "SELECT desc_attempts FROM postings WHERE id = ?"
+    assert conn.execute(attempts, (posting_id,)).fetchone()[0] == 0
+    route.mock(return_value=_flare_ok("<html><body>no json-ld</body></html>"))
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    src.enrich_pending(conn, now)
+    assert conn.execute(attempts, (posting_id,)).fetchone()[0] == 1
+
+
+def _seed_xing_batch(conn, now, count: int) -> list[int]:
+    """Seed `count` active, description-less Xing postings (one batch timestamp)."""
+    ids = []
+    for i in range(count):
+        source_id = f"xing-{100 + i}"
+        upsert_posting(
+            conn,
+            Posting(
+                source="xing",
+                source_kind=SourceKind.scraper,
+                source_id=source_id,
+                url=f"https://www.xing.com/jobs/stuttgart-redakteur-{100 + i}",
+                title=f"Redakteur {i}",
+                company=f"Acme {i} GmbH",
+                city="Stuttgart",
+            ),
+            now,
+        )
+        ids.append(
+            conn.execute("SELECT id FROM postings WHERE source_id = ?", (source_id,)).fetchone()[0]
+        )
+    return ids
+
+
+@respx.mock
+def test_xing_enrich_pending_processes_oldest_first(conn, now, monkeypatch):
+    # Regression: ordering by first_seen_at DESC, id DESC starved the oldest
+    # postings whenever one batch exceeded detail_max_per_run.
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    ids = _seed_xing_batch(conn, now, 5)
+    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
+    src = XingSource(XingCfg(detail_max_per_run=2), "http://localhost:8191")
+    src.enrich_pending(conn, now)
+    filled = {
+        row["id"]
+        for row in conn.execute("SELECT id FROM postings WHERE description != ''").fetchall()
+    }
+    assert filled == {ids[0], ids[1]}  # oldest first, not newest
+    # the backlog beyond the window is visible in the warnings
+    assert any("3 more descriptions pending" in w for w in src.report.warnings)
+
+
+@respx.mock
+def test_xing_enrich_pending_flaresolverr_failure_records_error(conn, now, monkeypatch):
+    # A detail fetch that fails must surface as an error (it used to vanish),
+    # but must not burn desc_attempts.
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    posting_id = _seed_xing(conn, now)
+    respx.post(FLARE_URL).mock(return_value=_flare_error())
+    src = XingSource(XingCfg(), "http://localhost:8191")
+    src.enrich_pending(conn, now)
+    assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 0
+    assert any(e.startswith("xing: flaresolverr ") for e in src.report.errors)
+
+
+def test_xing_location_suffix_is_stripped_even_for_negative_counts():
+    from stellenradar.sources.xing import parse_cards
+
+    def card(location: str) -> str:
+        return (
+            '<article data-testid="job-search-result"><a href="/jobs/stuttgart-redakteur-1"></a>'
+            '<h2 data-testid="job-teaser-list-title">Redakteur</h2><p class="x-Company-y">Acme</p>'
+            f'<div class="multi-location-display-z">{location}</div></article>'
+        )
+
+    cards, external = parse_cards(card("Stuttgart , Karlsruhe + -1 weitere") + card("Ulm + 3 weitere"))
+    assert external == 0
+    assert [(c.city, c.location_raw) for c in cards] == [
+        ("Stuttgart", "Stuttgart , Karlsruhe"),
+        ("Ulm", "Ulm"),
+    ]
+
+
+
+def test_greenhouse_content_is_unescaped_before_markdown():
+    job = {
+        "id": 1,
+        "title": "Engineer",
+        "absolute_url": "https://boards.greenhouse.io/x/jobs/1",
+        "location": {"name": "Berlin"},
+        "content": "&lt;h2&gt;About&lt;/h2&gt;&lt;p&gt;x&lt;/p&gt;",
+    }
+    posting = GreenhouseSource(make_http_client(), GreenhouseCfg(boards=["x"]))._map_job(job, "x")
+    assert posting is not None
+    assert "## About" in posting.description
+    assert "<h2>" not in posting.description
+
+
+def test_stellenanzeigen_slug_fallback_matches_data_jobid_forms():
+    from stellenradar.sources.stellenanzeigen import parse_cards
+
+    def card(href: str) -> str:
+        return (
+            f'<div class="jat-wrapper"><a class="jat-position-title-link" href="{href}">Titel</a>'
+            '<span class="jat-company-name-text">Firma</span><span class="jat-locations-text">Ort</span></div>'
+        )
+
+    cards = parse_cards(
+        card("/job/foo-bar-nordhorn-16428433/") + card("/job/online-redakteur-pforzheim-sde-132488/")
+    )
+    assert [c.source_id for c in cards] == ["16428433", "sde-132488"]
+
+
+def test_stellenanzeigen_missing_detail_page_burns_attempt_without_blocking(conn, now, monkeypatch):
+    posting_id = _seed_stellenanzeigen(conn, now)
+    src = _stellenanzeigen(monkeypatch, _FakeSession([(404, "")]))
+    src.enrich_pending(conn, now)
+    assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 1
+    assert src._blocked is False
+    assert src.report.errors == []
+
+
+def test_stellenanzeigen_server_error_retries_once_then_reports_the_status(conn, now, monkeypatch):
+    posting_id = _seed_stellenanzeigen(conn, now)
+    session = _FakeSession([(503, ""), (503, "")])
+    src = _stellenanzeigen(monkeypatch, session)
+    src.enrich_pending(conn, now)
+    assert len(session.calls) == 2
+    assert src.report.errors == [f"stellenanzeigen: HTTP 503 for {session.calls[0][0]}"]
+    assert "Cloudflare" not in " ".join(src.report.errors)
+    assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 0
+
+
+def test_stellenanzeigen_transient_server_error_recovers_on_retry(monkeypatch):
+    session = _FakeSession([(503, ""), (200, _load("stellenanzeigen_search.html"))])
+    src = _stellenanzeigen(monkeypatch, session, max_pages=1)
+    assert list(src.fetch(SA_PROFILE))
+    assert src.report.errors == []
+
+
+def test_stellenanzeigen_truncated_crawl_is_flagged(monkeypatch):
+    # every page brings cards the crawler has not seen: max_pages cuts the crawl short
+    pages = [
+        _load("stellenanzeigen_search.html"),
+        _load("stellenanzeigen_search.html").replace("sde-132488", "sde-999001").replace("132488", "999001"),
+    ]
+    session = _FakeSession([(200, pages[0]), (200, pages[1])])
+    src = _stellenanzeigen(monkeypatch, session, max_pages=2)
+    list(src.fetch(SA_PROFILE))
+    assert src.report.truncated is True
+
+
+def _xing_card(i: int) -> str:
+    return (
+        f'<article data-testid="job-search-result"><a href="/jobs/stuttgart-redakteur-{1000 + i}"></a>'
+        '<h2 data-testid="job-teaser-list-title">R&amp;D Redakteur</h2><p class="x-Company-y">Acme</p>'
+        '<div class="multi-location-display-z">Stuttgart</div></article>'
+    )
+
+
+@respx.mock
+def test_xing_full_last_page_marks_crawl_truncated(monkeypatch):
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    page = "".join(_xing_card(i) for i in range(20))
+    respx.post(FLARE_URL).mock(return_value=_flare_ok(page))
+    src = XingSource(XingCfg(max_pages=1), "http://localhost:8191")
+    postings = list(src.fetch(XING_PROFILE))
+    assert len(postings) == 20
+    assert src.report.truncated is True
+    assert any("max_pages=1 reached" in w for w in src.report.warnings)
+    assert postings[0].title == "R&D Redakteur"
+
+
+@respx.mock
+def test_xing_short_page_is_not_truncated(monkeypatch):
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    respx.post(FLARE_URL).mock(return_value=_flare_ok(_xing_card(1)))
+    src = XingSource(XingCfg(max_pages=1), "http://localhost:8191")
+    list(src.fetch(XING_PROFILE))
+    assert src.report.truncated is False
+
+
+def test_xing_title_is_not_double_unescaped():
+    from stellenradar.sources.xing import parse_cards
+
+    html = _xing_card(1).replace("R&amp;D", "R&amp;amp;D")
+    cards, _ = parse_cards(html)
+    assert cards[0].title == "R&amp;D Redakteur"
+
+
+@respx.mock
+def test_xing_enrich_sets_job_first_posted_at(conn, now):
+    _seed_xing(conn, now)
+    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
+    XingSource(XingCfg(), "http://localhost:8191").enrich_pending(conn, now)
+    assert conn.execute("SELECT first_posted_at FROM jobs").fetchone()[0] == "2026-12-06"
+
+
+def test_karriere_bw_gives_up_after_max_attempts_keeping_the_summary(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    with respx.mock:
+        respx.get(karriere_bw_mod.API_URL).mock(
+            return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page2.json")))
+        )
+        respx.get(url__startswith="https://karriere.baden-wuerttemberg.de/de/").mock(
+            return_value=httpx.Response(404)
+        )
+        src = KarriereBwSource(make_http_client(), KarriereBwCfg(), lambda source, sid: 2)
+        postings = list(src.fetch(PROFILE))
+        summaries = {p.source_id: p.description for p in postings}
+        src.enrich_descriptions(postings)
+    assert all(p.description == summaries[p.source_id] and p.description for p in postings)
+    assert sorted(src.failed_details) == sorted(summaries)
+    assert any("giving up" in w for w in src.report.warnings)

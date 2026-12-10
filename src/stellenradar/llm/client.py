@@ -24,6 +24,16 @@ def _strip_think(text: str) -> str:
     return _THINK_RE.sub("", text).strip()
 
 
+def _content(resp) -> str:
+    """Reply text of a completion; raises LLMOutputError for empty or truncated replies."""
+    if not resp.choices:
+        raise LLMOutputError("LLM returned no choices")
+    choice = resp.choices[0]
+    if choice.finish_reason == "length":
+        raise LLMOutputError("LLM output truncated (finish_reason=length)")
+    return _strip_think(choice.message.content or "")
+
+
 def _deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge `override` onto `base` (override wins on conflicts)."""
     out = dict(base)
@@ -104,8 +114,7 @@ class LLMClient:
         if extra:
             kwargs["extra_body"] = extra
         resp = self._client.chat.completions.create(**kwargs)
-        content = resp.choices[0].message.content or ""
-        return _strip_think(content)
+        return _content(resp)
 
     def chat_text(self, messages: list[dict]) -> str:
         """Plain-text completion (think blocks stripped)."""
@@ -129,7 +138,7 @@ class LLMClient:
                 kwargs["extra_body"] = extra
             try:
                 resp = self._client.chat.completions.create(**kwargs)
-                content = _strip_think(resp.choices[0].message.content or "")
+                content = _content(resp)  # LLMOutputError (truncation, no choices) is not retried
                 start = content.find("{")
                 end = content.rfind("}")
                 if start == -1 or end <= start:

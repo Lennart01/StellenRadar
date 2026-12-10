@@ -159,6 +159,5 @@ class JobSpySource:
             posted_at=posted_at,
             salary_min=salary_min,
             salary_max=salary_max,
-            is_agency=None,
             raw={},
         )

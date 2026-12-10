@@ -1,3 +1,5 @@
+import pytest
+
 from stellenradar.profile import Profile, effective_searches
 
 
@@ -61,3 +63,45 @@ def test_multiple_locations_combined_with_all_titles():
 def test_case_insensitive_title_dedup():
     profile = _profile(target_titles=["cloud platform engineer", "Cloud Platform Engineer"])
     assert len(effective_searches(profile)) == 1
+
+def test_config_validation_rejects_bad_values():
+    from pydantic import ValidationError
+
+    from stellenradar.config import AppConfig
+
+    # out-of-range notify threshold
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"notify": {"min_score": 150}})
+    # non-positive LLM concurrency
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"llm": {"concurrency": 0}})
+    # empty jobspy sites (jobspy raises on an empty site_name list)
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"sources": {"jobspy": {"sites": []}}})
+    # non-positive arbeitsagentur page_size / max_pages
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"sources": {"arbeitsagentur": {"page_size": 0}}})
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"sources": {"arbeitsagentur": {"max_pages": 0}}})
+    # non-positive ghost windows
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"ghost": {"gone_after_days": 0}})
+
+
+def test_max_limit_semantics():
+    from stellenradar.config import AppConfig
+    from stellenradar.llm.assess import max_limit
+
+    cfg = AppConfig()
+    cfg.llm.batch_max_jobs = None
+    # no caller cap and no configured bound -> unlimited
+    assert max_limit(0, cfg) is None
+    assert max_limit(None, cfg) is None
+    # caller cap only
+    assert max_limit(10, cfg) == 10
+    # configured bound only: a None caller limit must NOT mean unlimited
+    cfg.llm.batch_max_jobs = 25
+    assert max_limit(0, cfg) == 25
+    assert max_limit(None, cfg) == 25
+    # tighter of the two wins
+    assert max_limit(10, cfg) == 10

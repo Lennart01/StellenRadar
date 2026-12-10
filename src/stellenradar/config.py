@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = "none"
     LLM_MODEL: str | None = None
     DISCORD_WEBHOOK_URL: str | None = None
+    FLARESOLVERR_URL: str | None = None
     STELLENRADAR_DATA_DIR: Path = Path("data")
 
     @property
@@ -37,17 +38,17 @@ class ArbeitsagenturCfg(BaseModel):
     enabled: bool = True
     # None: no window, fetch the full open stock for each query (liveness signal).
     veroeffentlicht_seit_days: int | None = Field(default=None, ge=1, le=100)
-    page_size: int = 100
-    max_pages: int = 10
+    page_size: int = Field(default=100, gt=0)
+    max_pages: int = Field(default=10, ge=1)
 
 
 class JobSpyCfg(BaseModel):
     enabled: bool = True
     sites: list[str] = Field(default_factory=lambda: ["indeed"])
-    results_wanted: int = 50
-    hours_old: int = 168
-    max_title_queries: int = 3
-    search_delay_s: float = 15.0
+    results_wanted: int = Field(default=50, gt=0)
+    hours_old: int = Field(default=168, gt=0)
+    max_title_queries: int = Field(default=3, ge=0)
+    search_delay_s: float = Field(default=15.0, ge=0)
     proxies: list[str] = Field(default_factory=list)
 
     @field_validator("sites")
@@ -55,15 +56,17 @@ class JobSpyCfg(BaseModel):
     def _no_linkedin(cls, sites: list[str]) -> list[str]:
         if "linkedin" in sites:
             raise ValueError("linkedin is handled by sources.linkedin; remove it from jobspy.sites")
+        if not sites:
+            raise ValueError("jobspy.sites must not be empty (e.g. [indeed])")
         return sites
 
 
 class LinkedInCfg(BaseModel):
     enabled: bool = True
-    results_wanted: int = 50
-    hours_old: int = 168
-    max_title_queries: int = 3
-    detail_max_per_run: int = 100
+    results_wanted: int = Field(default=50, gt=0)
+    hours_old: int = Field(default=168, gt=0)
+    max_title_queries: int = Field(default=3, ge=0)
+    detail_max_per_run: int = Field(default=100, ge=0)
     proxies: list[str] = Field(default_factory=list)
 
 
@@ -83,6 +86,32 @@ class PersonioCfg(BaseModel):
     companies: list[str] = Field(default_factory=list)
 
 
+class KarriereBwCfg(BaseModel):
+    enabled: bool = True
+    # The API pages 5 listings at a time; 60 pages cover 300 listings.
+    max_pages: int = Field(default=60, ge=1)
+
+
+class StellenanzeigenCfg(BaseModel):
+    enabled: bool = True
+    max_title_queries: int = Field(default=3, ge=0)
+    max_pages: int = Field(default=3, ge=1)
+    search_delay_s: float = Field(default=5.0, ge=0)
+    detail_max_per_run: int = Field(default=40, ge=0)
+    # Extra cities kept besides the profile locations (the site ignores location params).
+    cities: list[str] = Field(default_factory=list)
+
+
+class XingCfg(BaseModel):
+    enabled: bool = True
+    # FlareSolverr instance that solves the Cloudflare challenge (env FLARESOLVERR_URL overrides).
+    flaresolverr_url: str = "http://localhost:8191"
+    max_title_queries: int = Field(default=3, ge=0)
+    max_pages: int = Field(default=3, ge=1)
+    search_delay_s: float = Field(default=3.0, ge=0)
+    detail_max_per_run: int = Field(default=40, ge=0)
+
+
 class SourcesCfg(BaseModel):
     arbeitsagentur: ArbeitsagenturCfg = Field(default_factory=ArbeitsagenturCfg)
     jobspy: JobSpyCfg = Field(default_factory=JobSpyCfg)
@@ -90,21 +119,24 @@ class SourcesCfg(BaseModel):
     greenhouse: GreenhouseCfg = Field(default_factory=GreenhouseCfg)
     lever: LeverCfg = Field(default_factory=LeverCfg)
     personio: PersonioCfg = Field(default_factory=PersonioCfg)
+    karriere_bw: KarriereBwCfg = Field(default_factory=KarriereBwCfg)
+    stellenanzeigen: StellenanzeigenCfg = Field(default_factory=StellenanzeigenCfg)
+    xing: XingCfg = Field(default_factory=XingCfg)
 
 
 class GhostCfg(BaseModel):
-    gone_after_days: int = 7
-    scraper_gone_after_days: int = 45
+    gone_after_days: int = Field(default=7, ge=1)
+    scraper_gone_after_days: int = Field(default=45, ge=1)
 
 
 class LLMCfg(BaseModel):
     enabled: bool = True
-    concurrency: int = 2
-    max_jobs_per_run: int = 50
+    concurrency: int = Field(default=2, ge=1)
+    max_jobs_per_run: int | None = Field(default=50, ge=0)  # 0 = no LLM calls, None = no cap
     # Upper bound for the "assess all" batch button in the web UI; null = all candidates.
     batch_max_jobs: int | None = None
-    timeout_s: float = 180
-    temperature: float = 0.2
+    timeout_s: float = Field(default=180.0, gt=0)
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     response_format: Literal["json_schema", "json_object", "none"] = "json_schema"
     # Thinking control, sent via extra_body chat_template_kwargs.
     #   thinking_level is a free-form string (any value the user likes):
@@ -121,14 +153,9 @@ class LLMCfg(BaseModel):
     extra_body: dict[str, Any] = Field(default_factory=dict)
 
 
-class ScoringCfg(BaseModel):
-    keyword_weight: float = 0.3
-    llm_weight: float = 0.7
-
-
 class NotifyCfg(BaseModel):
-    min_score: float = 75.0
-    max_per_run: int = 20
+    min_score: float = Field(default=75.0, ge=0.0, le=100.0)
+    max_per_run: int = Field(default=20, ge=0)
 
 
 class AppConfig(BaseModel):
@@ -136,17 +163,17 @@ class AppConfig(BaseModel):
     sources: SourcesCfg = Field(default_factory=SourcesCfg)
     ghost: GhostCfg = Field(default_factory=GhostCfg)
     llm: LLMCfg = Field(default_factory=LLMCfg)
-    scoring: ScoringCfg = Field(default_factory=ScoringCfg)
     notify: NotifyCfg = Field(default_factory=NotifyCfg)
 
 
 def load_config(data_dir: Path) -> AppConfig:
     """Load <data_dir>/config.yaml; fall back to the packaged default."""
     path = data_dir / "config.yaml"
-    if path.exists():
-        with path.open("rb") as fh:
-            raw = yaml.safe_load(fh) or {}
-        return AppConfig.model_validate(raw)
-    with (DEFAULTS_DIR / "config.yaml").open("rb") as fh:
+    if not path.exists():
+        path = DEFAULTS_DIR / "config.yaml"
+    with path.open("rb") as fh:
         raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(  # noqa: TRY004 - pydantic ValidationError is a ValueError too
+            f"{path}: config must be a YAML mapping, got {type(raw).__name__}")
     return AppConfig.model_validate(raw)

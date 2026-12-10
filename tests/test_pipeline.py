@@ -1,0 +1,126 @@
+"""End-to-end pipeline runs against a mocked Bundesagentur API."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from stellenradar import db, pipeline, util
+from stellenradar.config import AppConfig, Settings
+from stellenradar.profile import Profile
+from stellenradar.sources import arbeitsagentur as ba
+
+FIXTURES = Path(__file__).parent / "fixtures"
+PROFILE = Profile(target_titles=["Softwareentwickler"], locations=[{"wo": "München", "umkreis_km": 50}])
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(STELLENRADAR_DATA_DIR=tmp_path, LLM_BASE_URL=None, DISCORD_WEBHOOK_URL=None, _env_file=None)
+
+
+@pytest.fixture
+def cfg() -> AppConfig:
+    cfg = AppConfig()
+    for name in ("jobspy", "linkedin", "greenhouse", "lever", "personio", "karriere_bw", "stellenanzeigen", "xing"):
+        getattr(cfg.sources, name).enabled = False
+    cfg.sources.arbeitsagentur.max_pages = 1
+    return cfg
+
+
+def _run_row(settings: Settings, run_id: int):
+    conn = util.get_conn(settings)
+    try:
+        return conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    finally:
+        conn.close()
+
+
+@respx.mock
+def test_failing_details_stop_after_the_attempt_budget(settings, cfg, monkeypatch):
+    monkeypatch.setattr(ba.time, "sleep", lambda *_: None)
+    respx.get(ba.SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=json.loads((FIXTURES / "ba_search.json").read_text()))
+    )
+    detail = respx.get(url__startswith=ba.DETAIL_URL).mock(return_value=httpx.Response(404))
+
+    for _ in range(3):
+        run_id = pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+        assert _run_row(settings, run_id)["status"] == "ok"
+    conn = util.get_conn(settings)
+    try:
+        attempts = [r[0] for r in conn.execute("SELECT desc_attempts FROM postings")]
+    finally:
+        conn.close()
+    assert attempts and set(attempts) == {3}
+    calls_before = detail.call_count
+    assert calls_before == 3 * len(attempts)
+
+    pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    assert detail.call_count == calls_before  # the fourth run asks for no details at all
+
+
+@respx.mock
+def test_unknown_source_filter_ends_the_run_partial(settings, cfg):
+    cfg.sources.arbeitsagentur.enabled = False
+    run_id = pipeline.run_once(settings, cfg, PROFILE, only_sources={"nope"}, use_llm=False)
+    row = _run_row(settings, run_id)
+    assert row["status"] == "partial"
+    assert "nope" in json.loads(row["errors_json"])["sources"]
+
+
+def test_second_run_while_one_is_active_is_refused(settings, cfg):
+    cfg.sources.arbeitsagentur.enabled = False  # no network
+    conn = util.get_conn(settings)
+    try:
+        pipeline.claim_run(conn)
+    finally:
+        conn.close()
+    with pytest.raises(pipeline.RunInProgress):
+        pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+
+
+def test_fatal_error_marks_the_run_failed_and_keeps_the_reason(settings, cfg, monkeypatch):
+    def boom(*_a, **_k):
+        raise KeyboardInterrupt
+
+    cfg.sources.arbeitsagentur.enabled = False  # no network
+    monkeypatch.setattr(pipeline, "rescore", boom)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    conn = db.connect(util.db_path(settings))
+    try:
+        row = conn.execute("SELECT status, errors_json FROM runs").fetchone()
+    finally:
+        conn.close()
+    assert row["status"] == "failed"
+    assert "KeyboardInterrupt" in json.loads(row["errors_json"])["fatal"]
+
+
+@respx.mock
+def test_jobs_are_blocked_even_if_the_run_dies_after_ingest(settings, cfg, monkeypatch):
+    monkeypatch.setattr(ba.time, "sleep", lambda *_: None)
+    respx.get(ba.SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=json.loads((FIXTURES / "ba_search.json").read_text()))
+    )
+    respx.get(url__startswith=ba.DETAIL_URL).mock(return_value=httpx.Response(404))
+    profile = PROFILE.model_copy(update={"exclude_title_keywords": ["Qt"]})
+    monkeypatch.setattr(pipeline, "mark_gone", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        pipeline.run_once(settings, cfg, profile, use_llm=False)
+
+    conn = db.connect(util.db_path(settings))
+    try:
+        rows = conn.execute("SELECT title, blocked_reasons, keyword_score FROM jobs").fetchall()
+    finally:
+        conn.close()
+    assert rows
+    qt = [r for r in rows if r["title"] == "Softwareentwickler Qt/C++ (m/w/d)"]
+    assert len(qt) == 1
+    assert "excluded_title:Qt" in qt[0]["blocked_reasons"]
+    assert all(r["keyword_score"] is not None for r in rows)

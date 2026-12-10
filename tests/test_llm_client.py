@@ -210,3 +210,35 @@ def test_arbitrary_thinking_level_accepted_by_config():
 def test_chat_text_strips_think():
     respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion("<think>hmm</think>hello")))
     assert _client().chat_text([{"role": "user", "content": "hi"}]) == "hello"
+
+
+def _completion_with(choices: list[dict]) -> dict:
+    return {"id": "x", "object": "chat.completion", "created": 0, "model": "test-model", "choices": choices}
+
+
+def _truncated() -> dict:
+    return _completion_with(
+        [{"index": 0, "message": {"role": "assistant", "content": VALID[:5]}, "finish_reason": "length"}]
+    )
+
+
+@respx.mock
+def test_empty_choices_raise_llm_output_error():
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion_with([])))
+    with pytest.raises(LLMOutputError, match="no choices"):
+        _client().chat_json([{"role": "user", "content": "hi"}], Small)
+
+
+@respx.mock
+def test_truncated_reply_raises_without_retry():
+    route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_truncated()))
+    with pytest.raises(LLMOutputError, match="truncated"):
+        _client().chat_json([{"role": "user", "content": "hi"}], Small)
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_truncated_text_reply_raises():
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_truncated()))
+    with pytest.raises(LLMOutputError, match="truncated"):
+        _client().chat_text([{"role": "user", "content": "hi"}])

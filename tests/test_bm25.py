@@ -55,3 +55,18 @@ def test_no_query_zero():
 
 def test_empty_jobs():
     assert keyword_scores([], PROFILE) == {}
+
+
+def test_repeated_query_tokens_do_not_deflate_the_score():
+    base = Profile(target_titles=["Cloud Platform Engineer"], nice_to_have=["Kubernetes"])
+    repeated = Profile(target_titles=["Cloud Platform Engineer Kubernetes"], nice_to_have=["Kubernetes"])
+    doc = _row(1, "Cloud Platform Engineer Kubernetes", "Wir betreiben Kubernetes Plattformen. " * 4)
+    deduped = Profile(target_titles=["Cloud Platform Engineer Kubernetes"])
+    assert keyword_scores([doc], repeated)[1] == keyword_scores([doc], deduped)[1]
+    assert keyword_scores([doc], base)[1] > 0
+
+
+def test_single_letter_skills_are_scored():
+    profile = Profile(nice_to_have=["C"])
+    row = _row(1, "Entwickler", "Erfahrung in C")
+    assert keyword_scores([row], profile)[1] > 0

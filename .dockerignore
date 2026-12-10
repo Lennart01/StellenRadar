@@ -3,5 +3,6 @@ data/
 .venv/
 __pycache__/
 .git/
+tests/
 .gitignore
 implementation_plan.md

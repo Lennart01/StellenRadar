@@ -47,10 +47,8 @@ def rescore(conn: sqlite3.Connection, profile: Profile, cv_text: str, cfg: AppCo
             reasons += blockers.post_blockers(assessment, profile)
         deduped = list(dict.fromkeys(reasons))
 
-        if llm_score is not None:
-            final = cfg.scoring.keyword_weight * kw + cfg.scoring.llm_weight * llm_score
-        else:
-            final = kw
+        # The keyword score only orders the LLM queue; a rated job's score is the LLM's.
+        final = llm_score if llm_score is not None else kw
 
         conn.execute(
             """UPDATE jobs SET blocked_reasons = ?, keyword_score = ?, llm_score = ?, final_score = ?

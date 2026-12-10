@@ -18,6 +18,7 @@ Rubric for fit_score (0-100):
 - <40: poor match.
 
 Extract the structured fields faithfully from the posting. Use "unknown" when the posting does not say.
+Salary fields are yearly gross EUR: multiply monthly amounts by 12; use null for hourly rates or when no salary is stated.
 """
 
 COVER_LETTER_SYSTEM = """\

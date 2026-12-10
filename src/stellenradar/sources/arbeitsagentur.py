@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 import httpx
 
 from ..config import ArbeitsagenturCfg
-from ..models import Posting, SourceKind
+from ..models import MAX_DESC_ATTEMPTS, Posting, SourceKind
 from ..normalize import parse_date
 from ..profile import Profile, effective_searches
 from .base import SourceReport, get_with_retry
@@ -31,12 +31,13 @@ class ArbeitsagenturSource:
         self,
         client: httpx.Client,
         cfg: ArbeitsagenturCfg,
-        has_description: Callable[[str], bool] | None = None,
+        detail_attempts: Callable[[str, str], int | None] | None = None,
     ) -> None:
         self._client = client
         self._cfg = cfg
-        self._has_description = has_description
+        self._detail_attempts = detail_attempts
         self.report = SourceReport()
+        self.failed_details: list[str] = []
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
@@ -132,7 +133,6 @@ class ArbeitsagenturSource:
             posted_at=parse_date(item.get("datumErsteVeroeffentlichung")),
             salary_min=salary_min,
             salary_max=salary_max,
-            is_agency=None,
             raw=item,
         )
 
@@ -149,17 +149,24 @@ class ArbeitsagenturSource:
         return (data.get("stellenangebotsBeschreibung") or "").strip()
 
     def enrich_descriptions(self, postings: list[Posting]) -> None:
-        """Fill descriptions sequentially, skipping postings already stored with one."""
+        """Fill descriptions sequentially, skipping postings stored with one or out of attempts.
+
+        source_ids whose fetch returned nothing are collected in `failed_details`.
+        """
+        self.failed_details = []
         todo = [p for p in postings if self._should_fetch_detail(p)]
         for i, posting in enumerate(todo):
             if i:
                 time.sleep(0.3)
             posting.description = self.fetch_details(posting)
+            if not posting.description:
+                self.failed_details.append(posting.source_id)
 
     def _should_fetch_detail(self, posting: Posting) -> bool:
-        if self._has_description is None:
+        if self._detail_attempts is None:
             return True
-        return not self._has_description(posting.source_id)
+        attempts = self._detail_attempts(self.name, posting.source_id)
+        return attempts is not None and attempts < MAX_DESC_ATTEMPTS
 
 
 def _as_int(value: object) -> int | None:

@@ -92,6 +92,5 @@ class LeverSource:
             posted_at=posted_at,
             salary_min=None,
             salary_max=None,
-            is_agency=None,
             raw=item,
         )

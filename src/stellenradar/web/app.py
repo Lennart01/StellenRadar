@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import os
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
@@ -14,7 +16,7 @@ import yaml
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
@@ -23,7 +25,7 @@ from .. import cli, db, util
 from ..config import Settings
 from ..matching.score import profile_hash, rescore
 from ..models import MIN_DESCRIPTION_CHARS
-from ..pipeline import ProfileMissing, RunInProgress, run_once
+from ..pipeline import ProfileMissing, RunInProgress, claim_run, fail_orphaned_runs, fail_run, run_once
 from ..profile import Profile
 
 log = logging.getLogger(__name__)
@@ -32,8 +34,11 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 STAGES = ("interested", "applied", "interview", "offer", "rejected", "withdrawn")
 PAGE_SIZE = 50
+MAX_PAGE = 10_000
 
 _md = MarkdownIt("commonmark", {"html": False})
+
+MAX_CV_BYTES = 10 * 1024 * 1024
 
 
 def render_md(text: str) -> str:
@@ -45,17 +50,12 @@ def _llm_configured(settings: Settings) -> bool:
 
 
 def _open_days(row: sqlite3.Row) -> int:
-    starts = [ts for ts in (row["first_seen_at"], row["first_posted_at"]) if ts]
+    starts = [
+        dt for dt in (util.parse_iso(row["first_seen_at"]), util.parse_iso(row["first_posted_at"])) if dt is not None
+    ]
     if not starts:
         return 0
-    start = min(starts)
-    try:
-        start_dt = datetime.fromisoformat(start)
-    except ValueError:
-        return 0
-    if start_dt.tzinfo is None:
-        start_dt = start_dt.replace(tzinfo=UTC)
-    return max(0, (datetime.now(UTC) - start_dt).days)
+    return max(0, (datetime.now(UTC) - min(starts)).days)
 
 
 def _job_rows(conn: sqlite3.Connection, filters: dict) -> tuple[list[sqlite3.Row], int]:
@@ -131,6 +131,8 @@ def _parse_filters(request: Request) -> dict:
     if min_score_raw.strip():
         try:
             min_score = float(min_score_raw)
+            if not math.isfinite(min_score):
+                min_score = None
         except ValueError:
             min_score = None
     return {
@@ -142,8 +144,17 @@ def _parse_filters(request: Request) -> dict:
         "show_ghost": "show_ghost" not in qs or flag("show_ghost"),
         "show_hidden": flag("show_hidden"),
         "sort": qs.get("sort", "score"),
-        "page": max(1, int(qs.get("page", "1") or 1)),
+        "page": _parse_page(qs.get("page")),
     }
+
+
+def _parse_page(raw: str | None) -> int:
+    """Page number from a query param; invalid or out-of-range input clamps to 1."""
+    try:
+        page = int(raw or "1")
+    except ValueError:
+        return 1
+    return min(max(page, 1), MAX_PAGE)
 
 
 def _assessment_for(conn: sqlite3.Connection, job_id: int, profile: Profile | None, cv_text: str) -> tuple[dict | None, str | None]:
@@ -189,12 +200,29 @@ def create_app() -> FastAPI:
         scheduler = BackgroundScheduler(timezone=cfg.schedule.timezone)
         scheduler.add_job(
             _scheduled_run,
-            CronTrigger.from_crontab(cfg.schedule.cron),
+            CronTrigger.from_crontab(cfg.schedule.cron, timezone=cfg.schedule.timezone),
             id="stellenradar-run",
             max_instances=1,
             coalesce=True,
             replace_existing=True,
         )
+        conn = get_conn()
+        try:
+            orphaned = fail_orphaned_runs(conn)
+        finally:
+            conn.close()
+        if orphaned:
+            log.warning("marked %d orphaned run(s) as failed", orphaned)
+            # A crashed run may have committed postings without ever scoring them:
+            # repair them now so they are neither visible unblocked nor unscored.
+            profile = util.load_profile(settings)
+            if profile is not None:
+                conn = get_conn()
+                try:
+                    rescore(conn, profile, util.read_cv_text(settings), cfg)
+                    log.warning("re-scored jobs after %d orphaned run(s)", orphaned)
+                finally:
+                    conn.close()
         scheduler.start()
         app.state.scheduler = scheduler
         try:
@@ -206,9 +234,13 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+    @app.get("/healthz", response_class=PlainTextResponse)
+    def healthz() -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
     # Batch LLM assessment state; guarded by _batch_lock. One batch at a time.
     _batch_lock = threading.Lock()
-    _batch = {"running": False, "total": 0, "done": 0, "ok": 0, "errors": 0}
+    _batch = {"running": False, "total": 0, "done": 0, "ok": 0, "errors": 0, "error": ""}
 
     def get_conn() -> sqlite3.Connection:
         conn = db.connect(util.db_path(settings))
@@ -226,11 +258,11 @@ def create_app() -> FastAPI:
             profile = util.load_profile(settings)
             if profile is None:
                 return 0
-            from ..llm.assess import pending_candidates
+            from ..llm.assess import max_limit, pending_candidates
 
             conn = get_conn()
             try:
-                return len(pending_candidates(conn, profile, util.read_cv_text(settings), cfg, cfg.llm.batch_max_jobs or 0))
+                return len(pending_candidates(conn, profile, util.read_cv_text(settings), cfg, max_limit(0, cfg) or 0))
             finally:
                 conn.close()
         except Exception:
@@ -338,6 +370,7 @@ def create_app() -> FastAPI:
             )
         else:
             applied_at = None
+            # re-saving the same stage (e.g. "applied") must not reset applied_at
             if stage == "applied" and existing["stage"] != "applied":
                 applied_at = now
             if applied_at:
@@ -363,6 +396,10 @@ def create_app() -> FastAPI:
             )
         conn = get_conn()
         try:
+            if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
+                return templates.TemplateResponse(
+                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                )
             _set_stage(conn, job_id, stage, util.utcnow())
         finally:
             conn.close()
@@ -401,9 +438,20 @@ def create_app() -> FastAPI:
                 return templates.TemplateResponse(
                     request, "partials/assess_result.html", base_ctx(request, success=False, score=None, message="no profile")
                 )
+            job = conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if job is None:
+                return templates.TemplateResponse(
+                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                )
             cv_text = util.read_cv_text(settings)
             client = LLMClient(settings, cfg)
-            ok = assess_one(conn, client, job_id, profile, cv_text, cfg)
+            message = ""
+            try:
+                ok = assess_one(conn, client, job_id, profile, cv_text, cfg)
+            except Exception as exc:
+                log.exception("assessment failed for job %s", job_id)
+                ok = False
+                message = repr(exc)
             rescore(conn, profile, cv_text, cfg)
             conn.commit()
             score = None
@@ -412,7 +460,9 @@ def create_app() -> FastAPI:
                 score = row["llm_score"] if row else None
         finally:
             conn.close()
-        return templates.TemplateResponse(request, "partials/assess_result.html", base_ctx(request, success=ok, score=score))
+        return templates.TemplateResponse(
+            request, "partials/assess_result.html", base_ctx(request, success=ok, score=score, message=message)
+        )
 
     @app.post("/assess-all", response_class=HTMLResponse)
     def assess_all_jobs(request: Request):
@@ -421,7 +471,7 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(
                 request, "partials/llm_not_configured.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
             )
-        from ..llm.assess import pending_candidates
+        from ..llm.assess import max_limit, pending_candidates
         from ..llm.client import LLMClient
 
         conn = get_conn()
@@ -432,7 +482,7 @@ def create_app() -> FastAPI:
                     request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="no profile")
                 )
             cv_text = util.read_cv_text(settings)
-            limit = cfg.llm.batch_max_jobs or 0
+            limit = max_limit(0, cfg) or 0
             total = len(pending_candidates(conn, profile, cv_text, cfg, limit))
             client = LLMClient(settings, cfg)
         finally:
@@ -443,23 +493,28 @@ def create_app() -> FastAPI:
                 return templates.TemplateResponse(
                     request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="a batch is already running")
                 )
-            _batch.update({"running": True, "total": total, "done": 0, "ok": 0, "errors": 0})
+            _batch.update({"running": True, "total": total, "done": 0, "ok": 0, "errors": 0, "error": ""})
 
         def _worker() -> None:
             from ..llm.assess import assess_all
 
-            conn = get_conn()
+            conn = None
             try:
+                conn = get_conn()
+
                 def _on_done(job_id: int, ok: bool) -> None:
                     with _batch_lock:
                         _batch["done"] += 1
                         _batch["ok" if ok else "errors"] += 1
 
-                assess_all(conn, client, profile, cv_text, cfg, limit=limit, on_done=_on_done)
-            except Exception:
+                assess_all(conn, client, profile, cv_text, cfg, limit=limit or 0, on_done=_on_done)
+            except Exception as exc:
                 log.exception("batch assess failed")
+                with _batch_lock:
+                    _batch["error"] = repr(exc)
             finally:
-                conn.close()
+                if conn is not None:
+                    conn.close()
                 with _batch_lock:
                     _batch["running"] = False
 
@@ -475,17 +530,22 @@ def create_app() -> FastAPI:
             done = _batch["done"]
             ok = _batch["ok"]
             errors = _batch["errors"]
+            error = _batch["error"]
         pct = int(100 * done / total) if total else (100 if not running else 0)
         return templates.TemplateResponse(
             request,
             "partials/batch_assess_progress.html",
-            base_ctx(request, running=running, total=total, done=done, ok=ok, errors=errors, pct=pct),
+            base_ctx(request, running=running, total=total, done=done, ok=ok, errors=errors, error=error, pct=pct),
         )
 
     @app.post("/jobs/{job_id}/notes", response_class=HTMLResponse)
     def save_notes(request: Request, job_id: int, notes: str = Form(...)):
         conn = get_conn()
         try:
+            if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
+                return templates.TemplateResponse(
+                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                )
             now = util.utcnow()
             existing = conn.execute("SELECT job_id FROM applications WHERE job_id = ?", (job_id,)).fetchone()
             if existing is None:
@@ -530,12 +590,27 @@ def create_app() -> FastAPI:
             assessment_data, _err = _assessment_for(conn, job_id, profile, cv_text)
             assessment = Assessment.model_validate(assessment_data) if assessment_data else None
             client = LLMClient(settings, cfg)
-            letter = generate(job, assessment, profile, cv_text, client)
-            persist_cover_letter(conn, job_id, letter)
-            conn.commit()
+            try:
+                letter = generate(job, assessment, profile, cv_text, client)
+            except Exception as exc:  # surface LLM failures in the UI instead of a 500
+                log.exception("cover letter generation failed for job %s", job_id)
+                return templates.TemplateResponse(
+                    request,
+                    "partials/llm_not_configured.html",
+                    base_ctx(request, message=f"cover letter failed: {exc!r}"),
+                )
+            existing = conn.execute("SELECT cover_letter FROM applications WHERE job_id = ?", (job_id,)).fetchone()
+            if existing is not None and existing["cover_letter"]:
+                notice = "Not saved: click “Save letter” to replace your saved letter."
+            else:
+                persist_cover_letter(conn, job_id, letter)
+                conn.commit()
+                notice = ""
         finally:
             conn.close()
-        return templates.TemplateResponse(request, "partials/cover_letter.html", base_ctx(request, job_id=job_id, letter=letter))
+        return templates.TemplateResponse(
+            request, "partials/cover_letter.html", base_ctx(request, job_id=job_id, letter=letter, notice=notice)
+        )
 
     @app.post("/jobs/{job_id}/cover-letter/save", response_class=HTMLResponse)
     def save_cover_letter(request: Request, job_id: int, cover_letter: str = Form(...)):
@@ -543,6 +618,10 @@ def create_app() -> FastAPI:
 
         conn = get_conn()
         try:
+            if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
+                return templates.TemplateResponse(
+                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                )
             persist_cover_letter(conn, job_id, cover_letter)
             conn.commit()
         finally:
@@ -604,6 +683,11 @@ def create_app() -> FastAPI:
                     **dict(row),
                     "stats_text": ", ".join(f"{k}={v}" for k, v in stats.items() if k != "per_source"),
                     "errors_text": "; ".join(f"{k}: {v}" for k, v in errors.items()),
+                    "warnings_text": "; ".join(
+                        f"{name}: {w}"
+                        for name, entry in (stats.get("per_source") or {}).items()
+                        for w in entry.get("warnings", [])
+                    ),
                     "duration_s": duration,
                 }
             )
@@ -611,34 +695,55 @@ def create_app() -> FastAPI:
 
     @app.post("/runs", response_class=HTMLResponse)
     def trigger_run(request: Request):
+        # Claim the run here, in the request thread: a concurrent run (scheduler or
+        # another trigger) is reported to the user instead of dying in the background.
+        conn = get_conn()
+        try:
+            run_id = claim_run(conn)
+        except RunInProgress:
+            return templates.TemplateResponse(request, "partials/run_in_progress.html", base_ctx(request))
+        finally:
+            conn.close()
+
         def _bg_run() -> None:
             try:
                 profile = util.load_profile(settings)
-                run_once(settings, util.load_cfg(settings), profile, use_llm=True)
-            except (RunInProgress, ProfileMissing):
-                log.info("manual run skipped")
+                cfg_now = util.load_cfg(settings)
+            except Exception as exc:
+                log.exception("manual run could not start")
+                conn2 = get_conn()
+                try:
+                    fail_run(conn2, run_id, {"fatal": repr(exc)})
+                finally:
+                    conn2.close()
+                return
+            try:
+                run_once(settings, cfg_now, profile, use_llm=True, run_id=run_id)
+            except ProfileMissing:
+                log.info("manual run skipped: profile missing")
             except Exception:
                 log.exception("manual run failed")
 
-        # run_once raises RunInProgress when a run is active; the thread logs it
         thread = threading.Thread(target=_bg_run, daemon=True)
         thread.start()
         return templates.TemplateResponse(request, "partials/run_started.html", base_ctx(request))
 
     @app.get("/profile", response_class=HTMLResponse)
-    def profile_page(request: Request, message: str = "", draft: str = ""):
+    def profile_page(request: Request, message: str = ""):
         profile_path = settings.data_dir / "profile.yaml"
         profile_text = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
         return templates.TemplateResponse(
             request,
             "profile.html",
-            base_ctx(request, profile_text=profile_text, message=message, draft_text=draft),
+            base_ctx(request, profile_text=profile_text, message=message),
         )
 
     @app.post("/profile", response_class=HTMLResponse)
     def save_profile(request: Request, profile_yaml: str = Form(...)):
         try:
             raw = yaml.safe_load(profile_yaml) or {}
+            if not isinstance(raw, dict):
+                raise TypeError("profile.yaml must contain a YAML mapping")
             Profile.model_validate(raw)
         except Exception as exc:  # noqa: BLE001
 
@@ -647,13 +752,24 @@ def create_app() -> FastAPI:
                 "profile.html",
                 base_ctx(request, profile_text=profile_yaml, message=f"Invalid profile: {exc}"),
             )
-        (settings.data_dir / "profile.yaml").write_text(profile_yaml, encoding="utf-8")
+        profile_path = settings.data_dir / "profile.yaml"
+        tmp_path = profile_path.with_name("profile.yaml.tmp")
+        try:
+            tmp_path.write_text(profile_yaml, encoding="utf-8")
+            os.replace(tmp_path, profile_path)
+        except OSError as exc:
+            tmp_path.unlink(missing_ok=True)
+            return templates.TemplateResponse(
+                request,
+                "profile.html",
+                base_ctx(request, profile_text=profile_yaml, message=f"Could not save: {exc}"),
+            )
         return templates.TemplateResponse(
             request, "profile.html", base_ctx(request, profile_text=profile_yaml, message="Saved.")
         )
 
     @app.post("/profile/cv", response_class=HTMLResponse)
-    async def upload_cv(
+    def upload_cv(
         request: Request,
         cv: UploadFile,
         wo: str = Form(""),
@@ -676,13 +792,22 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(
                 request, "profile.html", base_ctx(request, profile_text="", message="unsupported CV format", **form_ctx)
             )
+        # stream-read with the cap enforced: a huge upload must not be buffered fully
+        payload = bytearray()
+        while chunk := cv.file.read(1024 * 1024):
+            payload.extend(chunk)
+            if len(payload) > MAX_CV_BYTES:
+                return templates.TemplateResponse(
+                    request, "profile.html", base_ctx(request, profile_text="", message="CV too large (max 10 MB)", **form_ctx)
+                )
         dest = settings.data_dir / f"cv{suffix}"
-        dest.write_bytes(await cv.read())
+        dest.write_bytes(bytes(payload))
         try:
             cv_text = extract_cv_text(dest)
-            (settings.data_dir / "cv.md").write_text(cv_text, encoding="utf-8")
             client = LLMClient(settings, cfg)
             profile = draft_profile(client, cv_text, search_wo=wo or None, search_umkreis_km=umkreis_km)
+            # only overwrite the extracted CV once the draft actually succeeded
+            (settings.data_dir / "cv.md").write_text(cv_text, encoding="utf-8")
             draft_yaml = yaml.safe_dump(
                 {k: v for k, v in profile.model_dump(mode="json").items() if k not in ("name",)},
                 sort_keys=False,
@@ -690,6 +815,8 @@ def create_app() -> FastAPI:
             )
         except Exception as exc:
             log.exception("profile draft failed")
+            # do not leave a stale uploaded CV behind when the draft failed
+            dest.unlink(missing_ok=True)
             return templates.TemplateResponse(
                 request, "profile.html", base_ctx(request, profile_text="", message=f"draft failed: {exc!r}", **form_ctx)
             )

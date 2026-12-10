@@ -83,3 +83,17 @@ def test_embed_fields(conn):
     assert embed["url"] == "https://example.com"
     assert "Company 0" in embed["description"]
     assert embed["footer"]["text"] == "arbeitsagentur"
+
+@respx.mock
+def test_negative_retry_after_does_not_crash(conn):
+    _seed_jobs(conn, 1)
+    route = respx.post(WEBHOOK)
+    route.mock(
+        side_effect=[
+            httpx.Response(429, json={"retry_after": -5}),
+            httpx.Response(204),
+        ]
+    )
+    notified = notify_new(conn, WEBHOOK, AppConfig())
+    assert notified == 1
+    assert route.call_count == 2

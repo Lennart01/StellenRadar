@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
-MIGRATIONS: list[str] = [
+
+def _renormalize_cities(conn: sqlite3.Connection) -> None:
+    """Recompute city_norm and fingerprint after a norm_city change.
+
+    Jobs that now share a fingerprint stay separate rows.
+    """
+    from .normalize import fingerprint, norm_city
+
+    rows = conn.execute("SELECT id, city, title_norm, company_norm FROM jobs").fetchall()
+    for job_id, city, title_norm, company_norm in rows:
+        cn = norm_city(city) if city else ""
+        conn.execute(
+            "UPDATE jobs SET city_norm = ?, fingerprint = ? WHERE id = ?",
+            (cn, fingerprint(company_norm, title_norm, cn), job_id),
+        )
+
+
+MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     # 0: initial schema
     """
     CREATE TABLE jobs (
@@ -65,6 +83,20 @@ MIGRATIONS: list[str] = [
     ALTER TABLE postings ADD COLUMN desc_attempts INTEGER NOT NULL DEFAULT 0;
     DELETE FROM assessments WHERE job_id IN (SELECT id FROM jobs WHERE length(description) < 200);
     """,
+    # 2: at most one running run; orphaned runs are failed
+    """
+    UPDATE runs SET status = 'failed', finished_at = COALESCE(finished_at, started_at),
+      errors_json = '{"fatal": "orphaned run: process exited before finishing"}'
+      WHERE status = 'running' AND id NOT IN (SELECT MAX(id) FROM runs WHERE status = 'running');
+    CREATE UNIQUE INDEX runs_single_running ON runs(status) WHERE status = 'running';
+    """,
+    # 3: assessment retry budget
+    """
+    ALTER TABLE assessments ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    UPDATE assessments SET attempts = 1 WHERE error IS NOT NULL;
+    """,
+    # 4: norm_city changed; recompute city_norm and fingerprint
+    _renormalize_cities,
 ]
 
 
@@ -80,12 +112,41 @@ def connect(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _statements(script: str) -> list[str]:
+    """Split a SQL script into complete statements (executescript would COMMIT)."""
+    out: list[str] = []
+    buf = ""
+    for part in script.split(";"):
+        buf = f"{buf};{part}" if buf else part
+        if sqlite3.complete_statement(buf + ";"):
+            if buf.strip():
+                out.append(buf.strip())
+            buf = ""
+    if buf.strip():
+        out.append(buf.strip())
+    return out
+
+
 def migrate(conn: sqlite3.Connection) -> None:
-    """Apply all migrations at index >= PRAGMA user_version."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    for idx, script in enumerate(MIGRATIONS):
-        if idx < version:
-            continue
-        conn.executescript(script)
-        conn.execute(f"PRAGMA user_version={idx + 1}")
-    conn.commit()
+    """Apply all migrations at index >= PRAGMA user_version, one transaction each."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= len(MIGRATIONS):
+        return  # fast path: get_conn calls this on every web request
+    try:
+        while True:
+            conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version >= len(MIGRATIONS):
+                conn.rollback()
+                return
+            step = MIGRATIONS[version]
+            if callable(step):
+                step(conn)
+            else:
+                for stmt in _statements(step):
+                    conn.execute(stmt)
+            conn.execute(f"PRAGMA user_version={version + 1}")
+            conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise

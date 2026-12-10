@@ -9,11 +9,11 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "httpx",
+    "pandas",
     "python-jobspy>=1.5",
     "curl-cffi",
     "beautifulsoup4",
     "rapidfuzz",
-    "rank-bm25",
     "openai>=1.40,<2",
     "pydantic>=2",
     "pydantic-settings",

@@ -58,7 +58,10 @@ def profile_init(
     from .llm.client import LLMClient
     from .llm.profile_from_cv import draft_profile, extract_cv_text
 
-    cv_text = extract_cv_text(cv)
+    try:
+        cv_text = extract_cv_text(cv)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(f"cannot read CV {cv}: {exc}") from exc
     cfg = util.load_cfg(settings)
     client = LLMClient(settings, cfg)
     profile = draft_profile(client, cv_text, search_wo=wo.strip() or None, search_umkreis_km=umkreis_km)
@@ -112,6 +115,8 @@ def test_llm() -> None:
         raise typer.Exit(code=1) from exc
     latency = time.monotonic() - t0
     typer.echo(f"ok={result.ok} model={result.model} latency={latency:.2f}s")
+    if not result.ok:
+        raise typer.Exit(code=1)
 
 
 @app.command("notify-test")
@@ -164,6 +169,8 @@ def run(
         typer.echo(f"  [{name}] {counts}")
     for name, err in errors.items():
         typer.echo(f"  ERROR [{name}]: {err}", err=True)
+    if row["status"] != "ok":
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -210,12 +217,12 @@ def assess_all_cmd(
         typer.echo("profile.yaml missing: run `stellenradar init` first", err=True)
         raise typer.Exit(code=1)
 
-    from .llm.assess import assess_all, pending_candidates
+    from .llm.assess import assess_all, max_limit, pending_candidates
     from .llm.client import LLMClient
 
     conn = util.get_conn(settings)
     cv_text = util.read_cv_text(settings)
-    candidates = pending_candidates(conn, profile, cv_text, cfg, limit)
+    candidates = pending_candidates(conn, profile, cv_text, cfg, max_limit(limit, cfg))
     total = len(candidates)
     if total == 0:
         typer.echo("nothing to assess: no unrated candidate jobs")
@@ -231,7 +238,7 @@ def assess_all_cmd(
         status = "ok" if ok else "failed"
         typer.echo(f"[{done}/{total}] job {job_id}: {status}", err=True)
 
-    ok = assess_all(conn, client, profile, cv_text, cfg, limit=limit, on_done=_on_done)
+    ok = assess_all(conn, client, profile, cv_text, cfg, limit=max_limit(limit, cfg) or 0, on_done=_on_done)
     conn.close()
     typer.echo(f"assessed {ok}/{total} job(s)")
 

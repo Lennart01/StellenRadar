@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from collections.abc import Iterator
 
 import httpx
@@ -63,10 +64,9 @@ class GreenhouseSource:
             city=location,
             location_raw=location,
             remote=None,
-            description=html_to_md(job.get("content") or ""),
+            description=html_to_md(html.unescape(job.get("content") or "")),
             posted_at=parse_date((job.get("first_published") or "")[:10]),
             salary_min=None,
             salary_max=None,
-            is_agency=None,
             raw=job,
         )

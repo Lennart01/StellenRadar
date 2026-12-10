@@ -87,6 +87,5 @@ class PersonioSource:
             posted_at=parse_date(self._text(pos.find("createdAt"))[:10]),
             salary_min=None,
             salary_max=None,
-            is_agency=None,
             raw={},
         )

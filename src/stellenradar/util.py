@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import yaml
+
 from . import config as config_mod
 from . import db
 from . import profile as profile_mod
@@ -49,13 +51,23 @@ def read_cv_text(settings: Settings) -> str:
     cv_rel = "cv.md"
     if profile_path.exists():
         try:
-            import yaml
-
             raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
-            cv_rel = raw.get("cv_path") or "cv.md"
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, yaml.YAMLError) as exc:
             log.warning("could not read cv_path from %s: %r", profile_path, exc)
-    cv_path = settings.data_dir / cv_rel
+            raw = {}
+        if not isinstance(raw, dict):
+            log.warning("%s is not a YAML mapping; using the default cv_path", profile_path)
+            raw = {}
+        cv_path_value = raw.get("cv_path")
+        if isinstance(cv_path_value, str) and cv_path_value:
+            cv_rel = cv_path_value
+    # cv_path comes from user-edited YAML; keep it inside the data dir
+    # (an absolute path or ../ would otherwise escape it).
+    cv_path = (settings.data_dir / cv_rel).resolve()
+    data_root = settings.data_dir.resolve()
+    if not cv_path.is_relative_to(data_root):
+        log.warning("cv_path %r escapes the data dir; ignoring", cv_rel)
+        return ""
     if cv_path.exists():
         return cv_path.read_text(encoding="utf-8", errors="replace")
     return ""

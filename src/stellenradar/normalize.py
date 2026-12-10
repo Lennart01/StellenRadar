@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import html
 import re
 from datetime import date
 
@@ -43,6 +42,7 @@ _LEGAL_FORMS = (
     "ohg",
     "gbr",
     "e.v.",
+    "e.v",
     "ug",
     "inc.",
     "inc",
@@ -51,12 +51,17 @@ _LEGAL_FORMS = (
     "llc",
     "plc",
     "b.v.",
+    "b.v",
     "s.a.",
+    "s.a",
 )
 
 
 def norm_company(s: str) -> str:
     s = re.sub(r"\s+", " ", s.casefold()).strip()
+    # trailing punctuation ("Acme GmbH.", "Foo Ltd.") would block the legal-form
+    # suffix match below; strip it first.
+    s = s.rstrip(".")
     changed = True
     while changed and s:
         changed = False
@@ -85,11 +90,57 @@ _CITY_ALIASES = {
     "frankfurt a.m.": "frankfurt",
     "halle (saale)": "halle",
 }
+# Parentheticals that name a state/region, not part of the city name
+# ("Karlsruhe (Baden)", "München (Oberbayern)"). Qualifiers that distinguish
+# a different city ("Frankfurt (Oder)") are NOT in this list and must survive.
+_REGION_WORDS = frozenset(
+    {
+        "baden",
+        "baden-württemberg",
+        "baden-wuerttemberg",
+        "bayern",
+        "oberbayern",
+        "oberfranken",
+        "unterfranken",
+        "schwaben",
+        "niederbayern",
+        "oberpfalz",
+        "brandenburg",
+        "bremen",
+        "hamburg",
+        "hessen",
+        "mecklenburg",
+        "mecklenburg-vorpommern",
+        "niedersachsen",
+        "nordrhein-westfalen",
+        "north rhine-westphalia",
+        "pfalz",
+        "rheinland-pfalz",
+        "saarland",
+        "sachsen",
+        "sachsen-anhalt",
+        "saxony",
+        "saxony-anhalt",
+        "schleswig",
+        "schleswig-holstein",
+        "thüringen",
+        "thuringen",
+        "thueringen",
+        "wuerttemberg",
+    }
+)
+_REGION_PAREN = re.compile(r"\s*\(([^)]*)\)\s*$")
 
 
 def norm_city(s: str) -> str:
     s = s.split(",")[0]
     s = s.casefold().translate(_TRANSLIT).strip()
+    # strip a trailing region parenthetical ("karlsruhe (baden)" -> "karlsruhe"),
+    # but keep city-distinguishing ones ("frankfurt (oder)").
+    m = _REGION_PAREN.search(s)
+    if m and m.group(1).strip() in _REGION_WORDS:
+        s = s[: m.start()].strip()
+    s = re.sub(r"\s+an der oder$", " (oder)", s)
     s = _CITY_ALIASES.get(s, s)
     s = re.sub(r"\s*\(saale\)\s*$", "", s)
     s = re.sub(r"\s+an der \w[\w\s-]*$", "", s)
@@ -111,7 +162,14 @@ def fingerprint(company_norm: str, title_norm: str, city_norm: str) -> str:
 def html_to_md(html_str: str) -> str:
     if not html_str:
         return ""
-    return _markdownify(html.unescape(html_str), heading_style="ATX").strip()
+    # markdownify unescapes HTML entities itself; unescaping beforehand would
+    # double-unescape (e.g. "&amp;lt;" would become a literal "<").
+    return _markdownify(html_str, heading_style="ATX").strip()
+
+
+def squeeze_blank_lines(text: str) -> str:
+    """Collapse the runs of blank lines markdownify leaves into single blank lines."""
+    return re.sub(r"(?:[ \t]*\n){3,}", "\n\n", text).strip()
 
 
 def parse_date(value: str | None) -> date | None:
@@ -119,11 +177,8 @@ def parse_date(value: str | None) -> date | None:
     if not value:
         return None
     value = value.strip()[:10]
-    for fmt in ("%Y-%m-%d",):
-        try:
-            from datetime import datetime
-
-            return datetime.strptime(value, fmt).date()
-        except ValueError:
-            continue
-    return None
+    try:
+        # date.fromisoformat accepts "YYYY-MM-DD" and "YYYYMMDD"
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
