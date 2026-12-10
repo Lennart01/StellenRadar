@@ -5,7 +5,7 @@ services:
     environment:
       TZ: Europe/Berlin
       FLARESOLVERR_URL: http://flaresolverr:8191
-    # user: "${STELLENRADAR_UID:-1000}:${STELLENRADAR_GID:-1000}"
+    user: "${STELLENRADAR_UID:-1000}:${STELLENRADAR_GID:-1000}"
     volumes:
       - ./data:/data
     depends_on:
