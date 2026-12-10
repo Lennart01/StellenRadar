@@ -1,0 +1,14 @@
+# Caddy reverse proxy in front of the web UI.
+# Listens on :8000 (the port the compose file publishes), proxies everything
+# to the stellenradar app, and gates all requests with HTTP basic auth.
+# BASIC_AUTH_PASSWORD may be plaintext (the compose entrypoint hashes it at
+# startup) or an already-hashed bcrypt value ($2a$.../$2b$...).
+# ({$VAR} expands from the environment at startup.)
+
+:8000 {
+	basic_auth {
+		{$BASIC_AUTH_USER} {$BASIC_AUTH_PASSWORD}
+	}
+
+	reverse_proxy stellenradar:8000
+}

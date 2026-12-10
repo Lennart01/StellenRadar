@@ -6,9 +6,9 @@ matching, Discord alerts, and an application Kanban board.
 ## Quick start
 
 ```bash
-cp .env.example .env       # fill in LLM endpoint / Discord webhook
+cp .env.example .env       # fill in LLM endpoint / Discord webhook / BASIC_AUTH_*
 docker compose up -d --build
-# open http://127.0.0.1:8000
+# open http://127.0.0.1:8000 (Caddy basic auth: BASIC_AUTH_USER / BASIC_AUTH_PASSWORD)
 ```
 
 Or run locally with [uv](https://docs.astral.sh/uv/):

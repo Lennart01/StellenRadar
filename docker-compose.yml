@@ -22,3 +22,34 @@ services:
     ports:
       - "127.0.0.1:8191:8191"
     restart: unless-stopped
+
+  # Reverse proxy in front of the web UI: listens on 8000, proxies everything
+  # to stellenradar:8000, HTTP basic auth. BASIC_AUTH_PASSWORD may be plaintext
+  # (hashed at startup) or an already-hashed bcrypt value ($2a$.../$2b$...).
+  # Dollar signs in a plaintext password must be doubled ($$) — compose escape.
+  caddy:
+    image: caddy:2-alpine
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        case "$$BASIC_AUTH_PASSWORD" in
+          \$2a\$*|\$2b\$*|\$2y\$*) : ;;
+          *) BASIC_AUTH_PASSWORD=$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD") ;;
+        esac
+        export BASIC_AUTH_PASSWORD
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?set BASIC_AUTH_PASSWORD in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - stellenradar
+    restart: unless-stopped
+
+
+volumes:
+  caddy_data:
+  caddy_config:
