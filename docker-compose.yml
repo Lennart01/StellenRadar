@@ -8,8 +8,6 @@ services:
     user: "${STELLENRADAR_UID:-1000}:${STELLENRADAR_GID:-1000}"
     volumes:
       - ./data:/data
-    ports:
-      - "127.0.0.1:8000:8000"
     depends_on:
       - flaresolverr
     extra_hosts:
