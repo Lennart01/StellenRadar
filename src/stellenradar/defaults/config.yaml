@@ -1,0 +1,62 @@
+# StellenRadar configuration (loaded from <data_dir>/config.yaml by config.py).
+# Comments document every knob. Edit, then `stellenradar run` picks changes up.
+
+# Scheduler (runs inside the web service, APScheduler).
+schedule: {cron: "0 7,13,19 * * *", timezone: Europe/Berlin}
+
+sources:
+  # Bundesagentur für Arbeit REST API (clean API source).
+  # veroeffentlicht_seit_days: null fetches the full open stock per query (the
+  # API filters server-side on veroeffentlichtseit); a number 1..100 limits it.
+  arbeitsagentur: {enabled: true, veroeffentlicht_seit_days: null, page_size: 100, max_pages: 10}
+  # JobSpy scraper, indeed only (linkedin is handled by sources.linkedin below;
+  # jobspy.sites rejects "linkedin"). Indeed returns descriptions in search results.
+  jobspy: {enabled: true, sites: [indeed], results_wanted: 50, hours_old: 168, max_title_queries: 3, search_delay_s: 15, proxies: []}
+  # Own LinkedIn guest-API source with 429 retry and per-posting description fetch.
+  # detail_max_per_run caps description fetches per run; 429s do not burn attempts.
+  linkedin: {enabled: true, results_wanted: 50, hours_old: 168, max_title_queries: 3, detail_max_per_run: 100, proxies: []}
+  # Greenhouse board tokens, e.g. n26 (https://boards-api.greenhouse.io/v1/boards/n26/jobs)
+  greenhouse: {enabled: true, boards: []}
+  # Lever company slugs; prefix "eu:" for api.eu.lever.co (hosted in the EU).
+  lever: {enabled: true, companies: []}
+  # Personio subdomains of <x>.jobs.personio.de
+  personio: {enabled: true, companies: []}
+
+# A posting not seen again for this many days marks its job 'gone'.
+# Scraper postings use the longer window (portals re-list slowly).
+ghost: {gone_after_days: 7, scraper_gone_after_days: 45}
+
+# All LLM assessments run through the OpenAI-compatible endpoint below; every
+# active, unblocked job with a description is a candidate (no keyword gate).
+# LLM access through a custom OpenAI-compatible endpoint (env vars
+# LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env).
+llm:
+  enabled: true
+  concurrency: 2
+  max_jobs_per_run: 50
+  # Upper bound for the web UI "Assess all" button; null = no limit.
+  batch_max_jobs: null
+  timeout_s: 180
+  temperature: 0.2
+  # One of: json_schema | json_object | none
+  response_format: json_schema
+  # Thinking control (Qwen3-style), sent via extra_body chat_template_kwargs.
+  # thinking_level is free-form:
+  #   null (default): send nothing, server default applies
+  #   "disabled"/"off"/"false"/"no"/"none": enable_thinking false
+  #   "low"/"medium"/"high": enable_thinking true + thinking_budget
+  #     (low=1024, medium=4096, high=0/unlimited; approximate, some servers
+  #     ignore thinking_budget)
+  #   any other value (e.g. "xhigh"): enable_thinking true, server picks budget
+  # enable_thinking (bool) overrides thinking_level when set.
+  # Think blocks are stripped from replies either way.
+  thinking_level: null
+  enable_thinking: null
+  # Passed through as `extra_body` to chat.completions.create.
+  extra_body: {}
+
+# final_score = keyword_weight * keyword_score + llm_weight * llm_score
+scoring: {keyword_weight: 0.3, llm_weight: 0.7}
+
+# Discord notifications for new jobs at or above min_score.
+notify: {min_score: 75, max_per_run: 20}

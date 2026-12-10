@@ -1,0 +1,699 @@
+{
+  "ergebnisliste" : [ {
+    "stellenangebotsart" : "ARBEIT",
+    "stellenangebotsTitel" : "Softwareentwickler (m/w/d)",
+    "quereinstiegGeeignet" : false,
+    "arbeitszeitSchichtNachtWochenende" : false,
+    "arbeitszeitTeilzeitAbend" : false,
+    "arbeitszeitTeilzeitNachmittag" : false,
+    "arbeitszeitTeilzeitVormittag" : false,
+    "arbeitszeitTeilzeitFlexibel" : false,
+    "arbeitszeitVollzeit" : true,
+    "eintrittszeitraum" : {
+      "von" : "2026-12-07"
+    },
+    "verguetungsangabe" : "KEINE_ANGABEN",
+    "vertragsdauer" : "KEINE_ANGABE",
+    "istGeringfuegigeBeschaeftigung" : false,
+    "stellenlokationen" : [ {
+      "adresse" : {
+        "plz" : "80331",
+        "ort" : "München",
+        "region" : "BAYERN",
+        "land" : "DEUTSCHLAND"
+      },
+      "breite" : 48.1355827,
+      "laenge" : 11.5739758
+    } ],
+    "homeofficemoeglich" : false,
+    "veroeffentlichungszeitraum" : {
+      "von" : "2026-12-07"
+    },
+    "datumErsteVeroeffentlichung" : "2026-12-07",
+    "aenderungsdatum" : "2026-12-07T07:48:53.049",
+    "externeURL" : "https://www.yourfirm.de/job/detail/YF-48852/?utm_source=bundesagentur&utm_medium=unpaid-partner&utm_campaign=000",
+    "hauptberuf" : "Softwareentwickler/in",
+    "firma" : "bayoonet AG",
+    "referenznummer" : "12117-YF-48852-YF-S",
+    "entfernung" : 1,
+    "alleBerufe" : [ "Softwareentwickler/in" ]
+  }, {
+    "stellenangebotsart" : "ARBEIT",
+    "stellenangebotsTitel" : "Softwareentwickler (m/w/d)",
+    "quereinstiegGeeignet" : false,
+    "arbeitszeitVollzeit" : true,
+    "eintrittszeitraum" : {
+      "von" : "2026-12-09"
+    },
+    "verguetungsangabe" : "KEINE_ANGABEN",
+    "vertragsdauer" : "UNBEFRISTET",
+    "istGeringfuegigeBeschaeftigung" : false,
+    "stellenlokationen" : [ {
+      "adresse" : {
+        "strasse" : "Zaubzerstrasse 60",
+        "plz" : "81677",
+        "ort" : "München",
+        "region" : "BAYERN",
+        "land" : "DEUTSCHLAND"
+      },
+      "breite" : 48.139034956001,
+      "laenge" : 11.617375888
+    } ],
+    "veroeffentlichungszeitraum" : {
+      "von" : "2026-11-23"
+    },
+    "datumErsteVeroeffentlichung" : "2025-07-13",
+    "aenderungsdatum" : "2026-12-08T10:31:56.685",
+    "hauptberuf" : "Softwareentwickler/in",
+    "firma" : "recruitIT Consulting",
+    "arbeitgeberKundennummerHash" : "xYjUznP9zwA9NK_HCB-YTcvl9M1p3McVDkgwXE57h4U=",
+    "referenznummer" : "15240-k50661.2040-S",
+    "entfernung" : 4,
+    "alleBerufe" : [ "Softwareentwickler/in" ]
+  }, {
+    "stellenangebotsart" : "ARBEIT",
+    "stellenangebotsTitel" : "Softwareentwickler Qt/C++ (m/w/d)",
+    "quereinstiegGeeignet" : false,
+    "arbeitszeitVollzeit" : true,
+    "eintrittszeitraum" : {
+      "von" : "2026-12-07"
+    },
+    "verguetungsangabe" : "JAHRESGEHALT",
+    "artDerVerguetung" : "GEHALTSSPANNE",
+    "gehaltsspanneVon" : 70000.0,
+    "gehaltsspanneBis" : 80000.0,
+    "vertragsdauer" : "KEINE_ANGABE",
+    "istGeringfuegigeBeschaeftigung" : false,
+    "stellenlokationen" : [ {
+      "adresse" : {
+        "plz" : "80336",
+        "ort" : "München",
+        "region" : "BAYERN",
+        "land" : "DEUTSCHLAND"
+      },
+      "breite" : 48.13253132,
+      "laenge" : 11.555210277
+    } ],
+    "chiffrenummer" : "VA71-50812-MC",
+    "veroeffentlichungszeitraum" : {
+      "von" : "2026-12-07"
+    },
+    "datumErsteVeroeffentlichung" : "2026-12-07",
+    "aenderungsdatum" : "2026-12-07T07:46:57.590",
+    "hauptberuf" : "Softwareentwickler/in",
+    "firma" : "FERCHAU GmbH Niederlassung München Mobility",
+    "arbeitgeberKundennummerHash" : "ufkpF47n0WlVnSWOu05UslNXOl0xb1KTvoxjP-2lFfM=",
+    "referenznummer" : "12265-531706_JB5315300-S",
+    "entfernung" : 2,
+    "alleBerufe" : [ "Softwareentwickler/in" ]
+  }, {
+    "stellenangebotsart" : "ARBEIT",
+    "stellenangebotsTitel" : "Softwareentwickler (m/w/d)",
+    "quereinstiegGeeignet" : false,
+    "arbeitszeitVollzeit" : true,
+    "eintrittszeitraum" : {
+      "von" : "2026-12-09"
+    },
+    "verguetungsangabe" : "KEINE_ANGABEN",
+    "vertragsdauer" : "UNBEFRISTET",
+    "istGeringfuegigeBeschaeftigung" : false,
+    "stellenlokationen" : [ {
+      "adresse" : {
+        "plz" : "82024",
+        "ort" : "Taufkirchen, Kreis München",
+        "region" : "BAYERN",
+        "land" : "DEUTSCHLAND"
+      },
+      "breite" : 48.042226702001,
+      "laenge" : 11.626823203
+    } ],
+    "veroeffentlichungszeitraum" : {
+      "von" : "2026-10-11"
+    },
+    "datumErsteVeroeffentlichung" : "2026-03-26",
+    "aenderungsdatum" : "2026-12-08T10:36:23.812",
+    "hauptberuf" : "Softwareentwickler/in",
+    "firma" : "Guldberg GmbH",
+    "arbeitgeberKundennummerHash" : "QB5xIhISpsaFFgNK0-kY8dcoIeRgCFCOXdoNrdgORqQ=",
+    "referenznummer" : "13410-k13572.15501-S",
+    "entfernung" : 12,
+    "alleBerufe" : [ "Softwareentwickler/in" ]
+  }, {
+    "stellenangebotsart" : "ARBEIT",
+    "stellenangebotsTitel" : "Softwareentwickler (m/w/d)",
+    "quereinstiegGeeignet" : false,
+    "arbeitszeitVollzeit" : true,
+    "eintrittszeitraum" : {
+      "von" : "2026-11-30"
+    },
+    "verguetungsangabe" : "KEINE_ANGABEN",
+    "vertragsdauer" : "BEFRISTET",
+    "befristungInMonaten" : 12,
+    "istGeringfuegigeBeschaeftigung" : false,
+    "stellenlokationen" : [ {
+      "adresse" : {
+        "plz" : "85586",
+        "ort" : "Poing bei München",
+        "region" : "BAYERN",
+        "land" : "DEUTSCHLAND"
+      },
+      "breite" : 48.170092301,
+      "laenge" : 11.803029073
+    } ],
+    "chiffrenummer" : "898750/1",
+    "veroeffentlichungszeitraum" : {
+      "von" : "2026-11-30"
+    },
+    "datumErsteVeroeffentlichung" : "2026-10-23",
+    "aenderungsdatum" : "2026-11-30T16:36:45.731",
+    "hauptberuf" : "Softwareentwickler/in",
+    "firma" : "Hays Professional Solutions GmbH",
+    "arbeitgeberKundennummerHash" : "woSoz4U6kKdp8j3D_9CjfXWtvL4W7INA_WjHP-M8nus=",
+    "referenznummer" : "13319-898750/1_5315CS-S",
+    "entfernung" : 17,
+    "alleBerufe" : [ "Softwareentwickler/in" ]
+  } ],
+  "maxErgebnisse" : 192,
+  "page" : 1,
+  "size" : 5,
+  "woOutput" : {
+    "bereinigterOrt" : "München",
+    "suchmodus" : "UMKREISSUCHE",
+    "koordinaten" : [ {
+      "lat" : 48.1476759,
+      "lon" : 11.5695622
+    } ]
+  },
+  "facetten" : {
+    "verguetung" : {
+      "counts" : {
+        "jahr" : 48,
+        "stunde" : 3
+      },
+      "maxCount" : 192
+    },
+    "befristung" : {
+      "counts" : {
+        "1" : 6,
+        "2" : 130,
+        "3" : 56
+      },
+      "maxCount" : 192
+    },
+    "externestellenboersen" : {
+      "counts" : {
+        "false" : 140,
+        "true" : 52
+      },
+      "maxCount" : 192
+    },
+    "behinderung" : {
+      "counts" : {
+        "false" : 111
+      },
+      "maxCount" : 192
+    },
+    "pav" : {
+      "counts" : {
+        "false" : 175,
+        "true" : 17
+      },
+      "maxCount" : 192
+    },
+    "berufsfeld" : {
+      "counts" : {
+        "Elektrotechnik" : 3,
+        "IT-Netzwerktechnik, -Administration, -Organisation" : 6,
+        "IT-Systemanalyse, -Anwendungsberatung und -Vertrieb" : 2,
+        "Informatik" : 14,
+        "Maschinenbau- und Betriebstechnik" : 1,
+        "Mechatronik und Automatisierungstechnik" : 3,
+        "Softwareentwicklung und Programmierung" : 161,
+        "Unternehmensorganisation und -strategie" : 2
+      },
+      "maxCount" : 192
+    },
+    "topberuf" : {
+      "counts" : {
+        "Softwareentwickler/in" : 168,
+        "Anwendungsprogrammierer/in" : 20,
+        "Web Developer" : 5,
+        "Software-Architect" : 9,
+        "Ingenieur/in - Robotik, Autonome Systeme" : 3,
+        "Fullstack-Entwickler/in" : 5,
+        "Informatiker/in" : 16,
+        "KI-Engineer" : 3,
+        "Cloud-Architect" : 3,
+        "Embedded-Systems-Entwickler/in" : 3,
+        "Physiker/in" : 3,
+        "DevOps Engineer" : 3,
+        "Fachinformatiker/in - Anwendungsentwicklung" : 3,
+        "Ingenieur/in - Elektrotechnik" : 3
+      },
+      "scores" : {
+        "Softwareentwickler/in" : 2967117,
+        "Anwendungsprogrammierer/in" : 130040,
+        "Web Developer" : 63132,
+        "Software-Architect" : 54603,
+        "Ingenieur/in - Robotik, Autonome Systeme" : 36966,
+        "Fullstack-Entwickler/in" : 31178,
+        "Informatiker/in" : 23579,
+        "KI-Engineer" : 18041,
+        "Cloud-Architect" : 10892,
+        "Embedded-Systems-Entwickler/in" : 10719,
+        "Physiker/in" : 7961,
+        "DevOps Engineer" : 6553,
+        "Fachinformatiker/in - Anwendungsentwicklung" : 1200,
+        "Ingenieur/in - Elektrotechnik" : 271
+      },
+      "maxCount" : 192
+    },
+    "arbeitsort" : {
+      "counts" : {
+        "Gilching" : 3,
+        "Pullach im Isartal" : 1,
+        "Oberhaching bei München" : 1,
+        "Garching bei München" : 2,
+        "Gräfelfing" : 20,
+        "Unterschleißheim" : 1,
+        "München" : 143,
+        "Starnberg" : 1,
+        "Taufkirchen, Kreis München" : 5,
+        "Krailling" : 1,
+        "Planegg" : 2,
+        "Grünwald, Kreis München" : 2,
+        "Ottobrunn" : 2,
+        "Grasbrunn" : 1,
+        "Poing bei München" : 3,
+        "Weßling, Oberbayern" : 1,
+        "Ismaning" : 1
+      },
+      "maxCount" : 192
+    },
+    "veroeffentlichtseit" : {
+      "counts" : {
+        "1" : 1,
+        "14" : 35,
+        "28" : 74,
+        "7" : 17,
+        "alle" : 192
+      },
+      "maxCount" : 192
+    },
+    "schulbildung" : {
+      "counts" : {
+        "0" : 192,
+        "1" : 192,
+        "11" : 192,
+        "12" : 192,
+        "2" : 192,
+        "3" : 192,
+        "4" : 192,
+        "5" : 192,
+        "6" : 192
+      },
+      "maxCount" : 192
+    },
+    "arbeitsort_plz" : {
+      "counts" : {
+        "01067" : 3,
+        "01099" : 1,
+        "04103" : 1,
+        "04109" : 10,
+        "04129" : 1,
+        "07745" : 6,
+        "09111" : 1,
+        "10115" : 9,
+        "10178" : 5,
+        "10245" : 1,
+        "10559" : 2,
+        "10785" : 2,
+        "12159" : 2,
+        "12489" : 1,
+        "20095" : 2,
+        "20097" : 6,
+        "20099" : 1,
+        "20457" : 2,
+        "20459" : 1,
+        "22083" : 2,
+        "22085" : 2,
+        "22087" : 2,
+        "22587" : 8,
+        "28195" : 1,
+        "34117" : 1,
+        "38100" : 1,
+        "39104" : 1,
+        "40468" : 6,
+        "45138" : 2,
+        "45731" : 1,
+        "48143" : 2,
+        "50667" : 6,
+        "50674" : 1,
+        "50676" : 1,
+        "51147" : 1,
+        "52062" : 1,
+        "52064" : 1,
+        "53117" : 3,
+        "53119" : 5,
+        "53175" : 2,
+        "53340" : 1,
+        "57076" : 1,
+        "60306" : 1,
+        "60311" : 2,
+        "60313" : 3,
+        "60327" : 2,
+        "60486" : 10,
+        "64293" : 1,
+        "64839" : 1,
+        "65760" : 7,
+        "68159" : 1,
+        "68161" : 2,
+        "70173" : 8,
+        "70178" : 2,
+        "70565" : 6,
+        "70771" : 1,
+        "71634" : 1,
+        "76131" : 1,
+        "76133" : 1,
+        "76229" : 1,
+        "78462" : 2,
+        "79098" : 2,
+        "80331" : 35,
+        "80333" : 1,
+        "80335" : 1,
+        "80336" : 9,
+        "80339" : 9,
+        "80538" : 1,
+        "80539" : 1,
+        "80636" : 3,
+        "80637" : 2,
+        "80639" : 6,
+        "80686" : 2,
+        "80687" : 6,
+        "80802" : 1,
+        "80803" : 3,
+        "80805" : 2,
+        "80807" : 6,
+        "80809" : 1,
+        "80937" : 3,
+        "80939" : 2,
+        "80992" : 2,
+        "80997" : 5,
+        "81249" : 3,
+        "81379" : 6,
+        "81477" : 1,
+        "81539" : 1,
+        "81549" : 2,
+        "81671" : 1,
+        "81675" : 1,
+        "81677" : 3,
+        "81679" : 1,
+        "81735" : 1,
+        "81737" : 2,
+        "81829" : 2,
+        "81925" : 3,
+        "82024" : 5,
+        "82031" : 2,
+        "82041" : 1,
+        "82049" : 1,
+        "82152" : 3,
+        "82166" : 20,
+        "82205" : 3,
+        "82234" : 1,
+        "82319" : 1,
+        "82441" : 1,
+        "84489" : 1,
+        "85521" : 1,
+        "85586" : 3,
+        "85630" : 1,
+        "85716" : 1,
+        "85737" : 1,
+        "85748" : 2,
+        "86150" : 2,
+        "86153" : 1,
+        "86169" : 1,
+        "86916" : 1,
+        "89075" : 8,
+        "89081" : 1,
+        "90402" : 12,
+        "90403" : 1,
+        "90439" : 6,
+        "90478" : 1,
+        "92242" : 1,
+        "96047" : 2,
+        "98693" : 2,
+        "99084" : 2
+      },
+      "maxCount" : 192
+    },
+    "arbeitgeber" : {
+      "counts" : {
+        "12K Media" : 1,
+        "ACONEXT" : 1,
+        "ALTEN Consulting Services GmbH" : 2,
+        "Adtran Networks SE Meiningen" : 1,
+        "Akkodis Germany Tech Experts GmbH" : 3,
+        "Allguth GmbH" : 1,
+        "AraCom IT Services" : 1,
+        "AraCom IT Services GmbH" : 1,
+        "BFI Informationssysteme GmbH" : 1,
+        "BMW AG" : 1,
+        "BWI GmbH" : 8,
+        "Baader Bank AG" : 1,
+        "Best Profile" : 1,
+        "BridgingIT GmbH" : 2,
+        "Brunel" : 1,
+        "Brunel GmbH NL Ingolstadt" : 1,
+        "Brunel GmbH NL Mannheim" : 1,
+        "CHECK24 Services Personal GmbH" : 2,
+        "Capgemini Deutschland GmbH" : 2,
+        "Citema Group GmbH" : 1,
+        "Conrad Electronic SE" : 1,
+        "Constaff GmbH" : 1,
+        "DEKRA Arbeit GmbH" : 1,
+        "DLR-GFR" : 1,
+        "DR.SCHNELL GmbH & Co. KGaA" : 1,
+        "DRV Bayern Süd" : 1,
+        "Decision Trees GmbH" : 1,
+        "DiIT GmbH" : 1,
+        "EXXETA AG" : 1,
+        "Esprit Engineering" : 1,
+        "FERCHAU GmbH GB Aviation München" : 2,
+        "FERCHAU GmbH Niederlassung München Mobility" : 8,
+        "Fairsource GmbH" : 1,
+        "Fisalis AG" : 1,
+        "Fujitsu Germany GmbH" : 1,
+        "GermanTechJobs Talents" : 1,
+        "Guldberg GmbH" : 6,
+        "HOLZER Firmengruppe" : 3,
+        "Hays Professional Solutions GmbH" : 1,
+        "Hoffmann SE" : 1,
+        "ICT Digital Solutions" : 1,
+        "IDV GmbH Individuelle Datenverarbeitungssysteme" : 3,
+        "INGSERV GmbH" : 1,
+        "Infomotion GmbH" : 1,
+        "Ingenics Digital" : 2,
+        "Ingenics Digital GmbH" : 17,
+        "Jobactive + hanfried Consult. GmbH" : 1,
+        "Karrierecoach München" : 3,
+        "Klinikum der Universität München AöR" : 1,
+        "Lantenhammer Consulting Silvia Lantenhammer" : 2,
+        "Limbas GmbH IT-Leistungen" : 1,
+        "MCA Engineering GmbH" : 1,
+        "MCA GROUP" : 1,
+        "MS Mikroprozessor Systeme AG" : 1,
+        "Marcus Reinhard" : 2,
+        "Monks Vertriebsgesellschaft mbH" : 1,
+        "My Humancapital GmbH    " : 2,
+        "N.O.C Engineering GmbH" : 4,
+        "Netlution München GmbH" : 2,
+        "Neumüller Personalberatung Regina Neumüller e.K." : 2,
+        "Ortivity GmbH" : 1,
+        "Peagle GmbH" : 1,
+        "Percall Deutschland GmbH" : 1,
+        "Pharmatechnik KG 01" : 1,
+        "PricewaterhouseCoopers GmbH WPG" : 1,
+        "Profi Talent Recruitment UG PTR" : 2,
+        "RLE Engineering & Services GmbH" : 1,
+        "Randstad Digital" : 6,
+        "Robert Bosch GmbH" : 1,
+        "SBK Siemens-Betriebskrankenkasse" : 1,
+        "SEKAS GmbH Software Engineering für Kommunikations und Automatisierungssysteme" : 1,
+        "Siemens AG" : 1,
+        "Soorce Professionals GmbH Nürnberg" : 1,
+        "TNG" : 1,
+        "Tabit GmbH" : 1,
+        "TekkMinds AG" : 1,
+        "Tempton Next Level Experts GmbH" : 2,
+        "Treukontax Steuerberatungsgesellschaft mbH" : 1,
+        "TÜV SÜD AG" : 2,
+        "WAITS Software- und Prozessberatungsgesellschaft mbH" : 1,
+        "Würth Elektronik eiSos GmbH & Co. KG" : 1,
+        "XITASO GmbH" : 1,
+        "Xtended Engineering GmbH" : 1,
+        "]init[ AG" : 1,
+        "accu Personalservice GmbH" : 1,
+        "advanced engineering GmbH" : 5,
+        "bayoonet AG" : 1,
+        "fabplus GmbH" : 2,
+        "imbus AG" : 1,
+        "inovex GmbH" : 1,
+        "it factum GmbH" : 1,
+        "loxxter GmbH" : 1,
+        "men-in-motion GmbH" : 1,
+        "mgm technology partners GmbH" : 1,
+        "retarus GmbH" : 2,
+        "rocket Engineering GmbH" : 2,
+        "secunet Security Networks AG" : 2,
+        "univativ GmbH München" : 2,
+        "zeb" : 2,
+        "zollsoft GmbH" : 7
+      },
+      "maxCount" : 192
+    },
+    "beruf" : {
+      "counts" : {
+        "Anwendungsprogrammierer/in" : 20,
+        "Anwendungssystemberater/in" : 1,
+        "Assistent/in - Informatik (Softwaretechnik)" : 1,
+        "Assistent/in - Informatik (technische Informatik)" : 1,
+        "Bachelor Professional - IT (Softwareentwicklung)" : 1,
+        "Backend-Entwickler/in" : 2,
+        "Berater/in - digitale Transformation" : 2,
+        "Berufsspezialist/in - Softwareentwicklung" : 1,
+        "Betriebswirt/in (Fachschule) - Informationsverarbeitung/Bachelor Professional in Wirtschaft" : 1,
+        "Cloud-Architect" : 3,
+        "Data Engineer" : 1,
+        "Data Scientist" : 1,
+        "Datenbankentwickler/in" : 2,
+        "Deployment-/Release-Manager/in" : 1,
+        "DevOps Engineer" : 3,
+        "ERP-Anwendungsentwickler/in" : 2,
+        "Embedded-Systems-Entwickler/in" : 3,
+        "Fachinformatiker/in - Anwendungsentwicklung" : 3,
+        "Fachinformatiker/in - Systemintegration" : 2,
+        "Frontend-Entwickler/in" : 1,
+        "Fullstack-Entwickler/in" : 5,
+        "IT-Administrator/in" : 1,
+        "IT-Berater/in" : 2,
+        "IT-Entwickler/in (Weiterbildung/Ausbildung)" : 2,
+        "IT-Lösungsentwickler/in" : 2,
+        "IT-Projektkoordinator/in" : 1,
+        "IT-Projektleiter/in (Weiterbildung/Ausbildung)" : 1,
+        "IT-Qualitätssicherungskoordinator/in" : 1,
+        "IT-Sicherheitskoordinator/in" : 1,
+        "IT-Systemadministrator/in" : 1,
+        "IT-Tester/in" : 1,
+        "Informatiker/in" : 16,
+        "Infotainment-Entwickler/in" : 1,
+        "Ingenieur/in - Automatisierungstechnik" : 2,
+        "Ingenieur/in - Elektrotechnik" : 3,
+        "Ingenieur/in - Informations-, Kommunikationstechnik" : 2,
+        "Ingenieur/in - Maschinenbau" : 1,
+        "Ingenieur/in - Mechatronik" : 1,
+        "Ingenieur/in - Robotik, Autonome Systeme" : 3,
+        "Ingenieur/in - Systems Engineering" : 1,
+        "Ingenieur/in - Technische Informatik" : 1,
+        "Ingenieurinformatiker/in" : 1,
+        "KI-Engineer" : 3,
+        "Key-Account-Manager/in" : 1,
+        "Leiter/in - Softwareentwicklung" : 1,
+        "Machine Learning Engineer" : 1,
+        "Mathematiker/in" : 1,
+        "Mathematisch-technische/r Softwareentwickler/in" : 2,
+        "Physiker/in" : 3,
+        "SPS-Ingenieur/in" : 1,
+        "Software-Architect" : 9,
+        "Softwareentwickler/in" : 168,
+        "Testingenieur/in" : 1,
+        "Web Developer" : 5,
+        "Wirtschaftsinformatiker/in (Hochschule)" : 2
+      },
+      "maxCount" : 192
+    },
+    "homeoffice" : {
+      "counts" : {
+        "prozentual" : 6,
+        "nv_false" : 6,
+        "nv_true" : 41
+      },
+      "maxCount" : 192
+    },
+    "angebotsart" : {
+      "counts" : {
+        "1" : 192,
+        "2" : 6,
+        "34" : 7
+      },
+      "maxCount" : 205
+    },
+    "quereinstieg" : {
+      "counts" : {
+        "false" : 190,
+        "true" : 2
+      },
+      "maxCount" : 192
+    },
+    "branche" : {
+      "counts" : {
+        "1" : 7,
+        "11" : 58,
+        "13" : 10,
+        "18" : 1,
+        "2" : 3,
+        "23" : 1,
+        "27" : 5,
+        "28" : 49,
+        "29" : 1,
+        "3" : 1,
+        "4" : 3,
+        "5" : 2,
+        "6" : 2,
+        "7" : 1,
+        "9" : 1
+      },
+      "maxCount" : 192
+    },
+    "arbeitszeit" : {
+      "counts" : {
+        "tz" : 12,
+        "vz" : 163
+      },
+      "maxCount" : 192
+    },
+    "eintrittsdatum" : {
+      "counts" : {
+        "10_01_01-now" : 185,
+        "26_12_01-27_01_01" : 78,
+        "27_01_01-27_02_01" : 3,
+        "27_02_01-27_03_01" : 3,
+        "27_04_01-27_05_01" : 1
+      },
+      "maxCount" : 192
+    },
+    "zeitarbeit" : {
+      "counts" : {
+        "false" : 142,
+        "true" : 50
+      },
+      "maxCount" : 192
+    },
+    "topberufsfeld" : {
+      "counts" : {
+        "Softwareentwicklung und Programmierung" : 161,
+        "Informatik" : 14,
+        "IT-Netzwerktechnik, -Administration, -Organisation" : 6,
+        "IT-Systemanalyse, -Anwendungsberatung und -Vertrieb" : 2,
+        "Mechatronik und Automatisierungstechnik" : 3
+      },
+      "scores" : {
+        "Softwareentwicklung und Programmierung" : 1320543,
+        "Informatik" : 4886,
+        "IT-Netzwerktechnik, -Administration, -Organisation" : 968,
+        "IT-Systemanalyse, -Anwendungsberatung und -Vertrieb" : 116,
+        "Mechatronik und Automatisierungstechnik" : 0
+      },
+      "maxCount" : 192
+    }
+  }
+}

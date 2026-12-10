@@ -1,0 +1,6 @@
+{% macro score_badge(final, llm) -%}
+  {%- if final is none or llm is none -%}<span class="score-badge unrated" title="not LLM-rated yet">–</span>
+  {%- elif final >= 75 -%}<span class="score-badge hi">{{ '%.0f'|format(final) }}</span>
+  {%- elif final >= 50 -%}<span class="score-badge mid">{{ '%.0f'|format(final) }}</span>
+  {%- else -%}<span class="score-badge lo">{{ '%.0f'|format(final) }}</span>{%- endif -%}
+{%- endmacro %}

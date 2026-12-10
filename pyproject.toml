@@ -1,0 +1,56 @@
+[project]
+name = "stellenradar"
+version = "0.1.0"
+description = "Self-hosted job tracker for Germany: ghost-job detection, hybrid BM25+LLM matching, Discord alerts, Kanban board."
+readme = "README.md"
+authors = [
+    { name = "Lennart Krauch", email = "lennart.krauch@inovex.de" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "python-jobspy>=1.5",
+    "curl-cffi",
+    "beautifulsoup4",
+    "rapidfuzz",
+    "rank-bm25",
+    "openai>=1.40,<2",
+    "pydantic>=2",
+    "pydantic-settings",
+    "pyyaml",
+    "typer",
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "python-multipart",
+    "apscheduler>=3.10,<4",
+    "markdownify",
+    "markdown-it-py",
+    "pypdf",
+    "defusedxml",
+]
+
+[project.scripts]
+stellenradar = "stellenradar.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "respx",
+    "ruff",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# defaults/*.yaml must ship in the wheel
+source-include = ["src/stellenradar/defaults/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

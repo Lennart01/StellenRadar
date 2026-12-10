@@ -1,0 +1,9 @@
+{% if started and total %}
+<div id="batch-progress" hx-get="/assess-all/progress" hx-trigger="load, every 2s" hx-swap="outerHTML">
+  <p>Starting batch assessment of {{ total }} job(s)…</p>
+</div>
+{% elif started %}
+<p>No unrated jobs to assess.</p>
+{% else %}
+<p class="meta">{{ message }}</p>
+{% endif %}

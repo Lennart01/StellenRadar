@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}StellenRadar{% endblock %}</title>
+  <link rel="stylesheet" href="/static/pico.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body>
+  <main class="container{% block main_class %}{% endblock %}">
+    <nav>
+      <ul><li><strong><a href="/" style="color:inherit;text-decoration:none">StellenRadar</a></strong></li></ul>
+      <ul>
+        <li><a href="/">Jobs</a></li>
+        <li><a href="/board">Board</a></li>
+        <li><a href="/runs">Runs</a></li>
+        <li><a href="/profile">Profile</a></li>
+      </ul>
+    </nav>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

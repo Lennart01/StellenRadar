@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }} — StellenRadar{% endblock %}
+{% block content %}
+<h1>{{ job.title }}</h1>
+<p>
+  <strong>{{ job.company }}</strong>
+  {% if job.city %} · {{ job.city }}{% endif %}
+  {% if job.remote %} · remote{% endif %}
+</p>
+
+<p>
+  {% if job.final_score is not none %}
+    {% if job.llm_score is none %}
+      <span class="score-badge unrated" title="not LLM-rated yet">unrated</span>
+    {% else %}
+      <span class="score-badge {% if job.final_score >= 75 %}hi{% elif job.final_score >= 50 %}mid{% else %}lo{% endif %}">{{ '%.0f'|format(job.final_score) }}</span>
+    {% endif %}
+  {% endif %}
+  {% if job.ghost_score >= 50 %}
+    <span class="ghost-badge" title="{{ ghost_reasons_text }}">ghost {{ job.ghost_score }}</span>
+  {% endif %}
+  {% for r in blocked_reasons %}<span class="source-chip">blocked: {{ r }}</span>{% endfor %}
+  {% if job.hidden %}<span class="source-chip">hidden</span>{% endif %}
+</p>
+
+<dl>
+  <dt>First seen</dt><dd>{{ job.first_seen_at }}</dd>
+  <dt>Last seen</dt><dd>{{ job.last_seen_at }}</dd>
+  <dt>First posted</dt><dd>{{ job.first_posted_at or '—' }}</dd>
+  <dt>Reposts</dt><dd>{{ job.repost_count }}</dd>
+</dl>
+
+<h2>Postings</h2>
+<ul>
+{% for p in postings %}
+  <li>
+    <span class="source-chip">{{ p.source }}</span>
+    <a href="{{ p.url }}" rel="noopener">{{ p.title }}</a>
+    {% if p.apply_url %} · <a href="{{ p.apply_url }}" rel="noopener">apply</a>{% endif %}
+    {% if p.status == 'gone' %} · gone{% endif %}
+  </li>
+{% endfor %}
+</ul>
+
+{% if assessment %}
+<h2>Assessment</h2>
+<div class="assessment-box">
+  <p>Fit: <strong>{{ assessment.fit_score }}/100</strong> — {{ assessment.summary }}</p>
+  {% if assessment.fit_reasons %}
+  <p><strong>Reasons</strong></p>
+  <ul class="reason-list">{% for r in assessment.fit_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if assessment.gaps %}
+  <p><strong>Gaps</strong></p>
+  <ul class="reason-list">{% for g in assessment.gaps %}<li>{{ g }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="meta">
+    seniority: {{ assessment.seniority }} · remote: {{ assessment.remote }}
+    {% if assessment.salary_min_eur or assessment.salary_max_eur %}
+      · salary: {{ assessment.salary_min_eur or '?' }}–{{ assessment.salary_max_eur or '?' }} €
+    {% endif %}
+    · contract: {{ assessment.contract }}
+    {% if assessment.tech_stack %} · stack: {{ assessment.tech_stack|join(', ') }}{% endif %}
+  </p>
+  {% if assessment_error %}<p class="meta">last assessment error: {{ assessment_error }}</p>{% endif %}
+</div>
+{% endif %}
+
+<h2>Description</h2>
+<div class="job-description">{{ description_html|safe }}</div>
+
+<h2>Application</h2>
+{% if application %}
+<p>Stage: <span class="stage-pill {{ application.stage }}">{{ application.stage }}</span>
+  {% if application.applied_at %} · applied {{ application.applied_at }}{% endif %}</p>
+{% endif %}
+<form hx-post="/jobs/{{ job.id }}/stage" hx-target="#job-detail-actions" hx-swap="outerHTML">
+  <label>Stage
+    <select name="stage">
+      {% for s in stages %}
+      <option value="{{ s }}" {% if application and application.stage == s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Set stage</button>
+</form>
+
+<form hx-post="/jobs/{{ job.id }}/notes" hx-target="#job-detail-actions" hx-swap="outerHTML">
+  <label>Notes <textarea name="notes" rows="3">{{ application.notes if application else '' }}</textarea></label>
+  <button type="submit">Save notes</button>
+</form>
+
+<form hx-post="/jobs/{{ job.id }}/hide" hx-target="#job-detail-actions" hx-swap="outerHTML">
+  <button type="submit">{% if job.hidden %}Unhide{% else %}Hide{% endif %} job</button>
+</form>
+
+<button hx-post="/jobs/{{ job.id }}/assess"
+        hx-target="#assess-result" hx-swap="innerHTML"
+        hx-indicator="#assess-indicator"
+        {% if not llm_configured %}disabled{% endif %}>
+  Re-assess with LLM
+</button>
+<span id="assess-indicator" class="htmx-indicator">assessing…</span>
+<div id="assess-result"></div>
+
+<h3>Anschreiben</h3>
+{% if llm_configured %}
+<button hx-post="/jobs/{{ job.id }}/cover-letter"
+        hx-target="#cover-letter-box" hx-swap="innerHTML"
+        hx-indicator="#cover-indicator">Anschreiben generieren</button>
+<span id="cover-indicator" class="htmx-indicator">generating…</span>
+{% else %}
+<p class="meta">LLM not configured (set LLM_BASE_URL, LLM_MODEL)</p>
+{% endif %}
+<div id="cover-letter-box">
+  {% if application and application.cover_letter %}
+  <form hx-post="/jobs/{{ job.id }}/cover-letter/save" hx-target="#cover-saved" hx-swap="innerHTML">
+    <textarea name="cover_letter" rows="12">{{ application.cover_letter }}</textarea>
+    <button type="submit">Save letter</button>
+  </form>
+  <div id="cover-saved"></div>
+  {% endif %}
+</div>
+
+<div id="job-detail-actions"></div>
+{% endblock %}

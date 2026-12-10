@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Runs — StellenRadar{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+<form hx-post="/runs" hx-target="#run-result" hx-swap="innerHTML">
+  <button type="submit">Run now</button>
+</form>
+<div id="run-result"></div>
+<table role="grid">
+  <thead>
+    <tr><th>#</th><th>Started</th><th>Finished</th><th>Status</th><th>Stats</th><th>Errors</th></tr>
+  </thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td>{{ run.id }}</td>
+      <td>{{ run.started_at }}</td>
+      <td>{{ run.finished_at or '—' }}{% if run.duration_s %} ({{ run.duration_s }}s){% endif %}</td>
+      <td>{{ run.status }}</td>
+      <td class="meta">{{ run.stats_text }}</td>
+      <td class="meta">{{ run.errors_text }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6">No runs yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

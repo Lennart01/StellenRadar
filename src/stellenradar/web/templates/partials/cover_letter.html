@@ -1,0 +1,5 @@
+<form hx-post="/jobs/{{ job_id }}/cover-letter/save" hx-target="#cover-saved" hx-swap="innerHTML">
+  <textarea name="cover_letter" rows="12">{{ letter }}</textarea>
+  <button type="submit">Save letter</button>
+</form>
+<div id="cover-saved"></div>

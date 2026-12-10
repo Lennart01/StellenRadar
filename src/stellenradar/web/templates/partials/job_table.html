@@ -1,0 +1,33 @@
+{% from "partials/_macros.html" import score_badge %}
+<table id="job-table-inner" role="grid">
+  <thead>
+    <tr>
+      <th>Score</th><th>Title</th><th>Company</th><th>City</th><th>Sources</th>
+      <th>Open</th><th>↻</th><th>Ghost</th><th>Stage</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in rows %}
+    <tr class="{% if row.hidden %}hidden-job{% endif %}">
+      <td>{{ score_badge(row.final_score, row.llm_score) }}</td>
+      <td><a href="/jobs/{{ row.id }}">{{ row.title }}</a></td>
+      <td>{{ row.company }}</td>
+      <td>{{ row.city }}</td>
+      <td>{% for src in row.sources %}<span class="source-chip">{{ src }}</span>{% endfor %}</td>
+      <td>{{ row.open_days }}d</td>
+      <td>{% if row.repost_count %}<span class="repost-mark">↻ {{ row.repost_count }}</span>{% endif %}</td>
+      <td>{% if row.ghost_score >= 50 %}<span class="ghost-badge" title="{{ row.ghost_reasons_text }}">ghost {{ row.ghost_score }}</span>{% endif %}</td>
+      <td>{% if row.stage %}<span class="stage-pill {{ row.stage }}">{{ row.stage }}</span>{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="9">No jobs match the filters.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if total_pages > 1 %}
+<p>
+  {% if page > 1 %}<a href="#" hx-get="/jobs?page={{ page - 1 }}&q={{ filters.q }}&min_score={{ filters.min_score }}&source={{ filters.source }}&status={{ filters.status }}&sort={{ filters.sort }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">&laquo; prev</a>{% endif %}
+  page {{ page }} / {{ total_pages }}
+  {% if page < total_pages %}<a href="#" hx-get="/jobs?page={{ page + 1 }}&q={{ filters.q }}&min_score={{ filters.min_score }}&source={{ filters.source }}&status={{ filters.status }}&sort={{ filters.sort }}{% if filters.show_blocked %}&show_blocked=1{% endif %}&show_ghost={{ 1 if filters.show_ghost else 0 }}{% if filters.show_hidden %}&show_hidden=1{% endif %}" hx-target="#job-table">next &raquo;</a>{% endif %}
+</p>
+{% endif %}

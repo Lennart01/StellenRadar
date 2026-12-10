@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Jobs</h1>
+<div class="batch-bar">
+  <button hx-post="/assess-all" hx-target="#batch-result" hx-swap="innerHTML"
+          hx-disabled-elt="this"
+          {% if not llm_configured or batch_total == 0 %}disabled{% endif %}>
+    Assess all unrated{% if batch_total %} ({{ batch_total }}){% endif %}
+  </button>
+  <div id="batch-result"></div>
+</div>
+<form class="filter-bar"
+      hx-get="/jobs" hx-target="#job-table"
+      hx-trigger="change, keyup changed delay:300ms from:input[name=q]"
+      hx-push-url="true">
+  <label>Search
+    <input type="search" name="q" value="{{ filters.q }}" placeholder="title or company">
+  </label>
+  <label>Min score
+    <input type="number" name="min_score" value="{{ filters.min_score }}" min="0" max="100" step="5" style="width:6rem">
+  </label>
+  <label>Source
+    <select name="source">
+      <option value="">all</option>
+      {% for s in all_sources %}
+      <option value="{{ s }}" {% if filters.source == s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="active" {% if filters.status == 'active' %}selected{% endif %}>active</option>
+      <option value="gone" {% if filters.status == 'gone' %}selected{% endif %}>gone</option>
+      <option value="all" {% if filters.status == 'all' %}selected{% endif %}>all</option>
+    </select>
+  </label>
+  <label><input type="checkbox" name="show_blocked" value="1" {% if filters.show_blocked %}checked{% endif %}> blocked</label>
+  <label><input type="checkbox" name="show_ghost" value="1" {% if filters.show_ghost %}checked{% endif %}> ghosts</label>
+  <input type="hidden" name="show_ghost" value="0">
+  <label><input type="checkbox" name="show_hidden" value="1" {% if filters.show_hidden %}checked{% endif %}> hidden</label>
+  <label>Sort
+    <select name="sort">
+      <option value="score" {% if filters.sort == 'score' %}selected{% endif %}>score</option>
+      <option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>newest</option>
+    </select>
+  </label>
+</form>
+<div id="job-table">
+  {% include "partials/job_table.html" %}
+</div>
+{% endblock %}

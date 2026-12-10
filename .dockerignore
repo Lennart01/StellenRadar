@@ -1,0 +1,7 @@
+data/
+.env
+.venv/
+__pycache__/
+.git/
+.gitignore
+implementation_plan.md

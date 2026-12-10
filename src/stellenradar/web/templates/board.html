@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "partials/_macros.html" import score_badge %}
+{% block title %}Board — StellenRadar{% endblock %}
+{% block main_class %}-fluid{% endblock %}
+{% block content %}
+<h1>Application Board</h1>
+<div class="board" id="board">
+  {% for stage, cards in columns.items() %}
+  <section class="board-col {{ stage }}">
+    <header class="board-col-head"><h3>{{ stage }}</h3><span class="count">{{ cards|length }}</span></header>
+    <div class="board-col-body">
+    {% for card in cards %}
+      <article class="board-card">
+        <a class="card-title" href="/jobs/{{ card.id }}" title="{{ card.title }}">{{ card.title }}</a>
+        <div class="meta">{{ card.company }}{% if card.city %} · {{ card.city }}{% endif %}</div>
+        <div class="card-tags">
+          {{ score_badge(card.final_score, card.llm_score) }}
+          {% for src in card.sources %}<span class="source-chip">{{ src }}</span>{% endfor %}
+          {% if card.no_desc %}<span class="warn-chip" title="No full description fetched yet">no description</span>{% endif %}
+          {% if card.ghost_score >= 50 %}<span class="ghost-badge">ghost {{ card.ghost_score }}</span>{% endif %}
+        </div>
+        <form class="card-foot" hx-post="/jobs/{{ card.id }}/stage" hx-target="#board" hx-select="#board" hx-swap="outerHTML">
+          <span class="meta">{{ card.date }}</span>
+          <select name="stage" aria-label="Move to stage" onchange="this.form.requestSubmit()">
+            {% for s in stages %}<option value="{{ s }}" {% if s == stage %}selected{% endif %}>{{ s }}</option>{% endfor %}
+          </select>
+        </form>
+      </article>
+    {% else %}
+      <p class="board-empty">No jobs</p>
+    {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

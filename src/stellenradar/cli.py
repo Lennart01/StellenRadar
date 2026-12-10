@@ -1,0 +1,254 @@
+"""StellenRadar CLI (typer)."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import typer
+
+from . import db, util
+from .config import DEFAULTS_DIR
+
+app = typer.Typer(help="StellenRadar: self-hosted job tracker for Germany.", no_args_is_help=True)
+profile_app = typer.Typer(help="Profile management.", no_args_is_help=True)
+app.add_typer(profile_app, name="profile")
+
+
+def _ensure_data_dir(settings) -> Path:
+    """Create the data dir and copy default config/profile when missing."""
+    data_dir: Path = settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("config.yaml", "profile.yaml"):
+        target = data_dir / name
+        if not target.exists():
+            shutil.copyfile(DEFAULTS_DIR / name, target)
+    conn = db.connect(util.db_path(settings))
+    db.migrate(conn)
+    conn.close()
+    return data_dir
+
+
+@app.command()
+def init() -> None:
+    """Create the data dir, default config/profile, and the database."""
+    settings = util.load_settings()
+    data_dir = _ensure_data_dir(settings)
+    typer.echo(f"data dir: {data_dir}")
+    typer.echo("wrote config.yaml / profile.yaml (if missing) and ran migrations")
+
+
+@profile_app.command("init")
+def profile_init(
+    cv: Path = typer.Option(..., "--cv", help="CV file (.pdf, .md or .txt) to extract the profile from."),  # noqa: B008
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing profile.yaml."),
+    wo: str = typer.Option("", "--wo", help="Search city for the generated locations (a CV carries none)."),
+    umkreis_km: int = typer.Option(50, "--umkreis-km", help="Search radius in km."),
+) -> None:
+    """Draft profile.yaml from a CV via the LLM endpoint."""
+    settings = util.load_settings()
+    _ensure_data_dir(settings)
+    if not settings.LLM_BASE_URL or not settings.LLM_MODEL:
+        raise typer.BadParameter("LLM_BASE_URL and LLM_MODEL must be set (see .env)")
+    profile_path = settings.data_dir / "profile.yaml"
+    if profile_path.exists() and not force:
+        typer.echo(f"{profile_path} already exists; pass --force to overwrite", err=True)
+        raise typer.Exit(code=1)
+
+    from .llm.client import LLMClient
+    from .llm.profile_from_cv import draft_profile, extract_cv_text
+
+    cv_text = extract_cv_text(cv)
+    cfg = util.load_cfg(settings)
+    client = LLMClient(settings, cfg)
+    profile = draft_profile(client, cv_text, search_wo=wo.strip() or None, search_umkreis_km=umkreis_km)
+    cv_dest = settings.data_dir / "cv.md"
+    cv_dest.write_text(cv_text, encoding="utf-8")
+    data = profile.model_dump(mode="json")
+    data.pop("name", None)
+    data["cv_path"] = "cv.md"
+    import yaml
+
+    profile_path.write_text(
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    typer.echo(f"wrote {profile_path} and {cv_dest}")
+    if not profile.locations:
+        typer.echo(
+            "warning: no locations set, so no job queries will run; "
+            "pass --wo CITY or add `locations` to profile.yaml",
+            err=True,
+        )
+
+
+@app.command("test-llm")
+def test_llm() -> None:
+    """Check the configured OpenAI-compatible endpoint with a trivial call."""
+    import time
+
+    from pydantic import BaseModel
+
+    from .llm.client import LLMClient
+
+    settings = util.load_settings()
+    cfg = util.load_cfg(settings)
+    if not settings.LLM_BASE_URL or not settings.LLM_MODEL:
+        typer.echo("LLM_BASE_URL and LLM_MODEL must be set (see .env)", err=True)
+        raise typer.Exit(code=1)
+
+    class Ok(BaseModel):
+        ok: bool
+        model: str
+
+    client = LLMClient(settings, cfg)
+    t0 = time.monotonic()
+    try:
+        result = client.chat_json(
+            [{"role": "user", "content": 'Reply with ok=true and model set to the model name you are running as.'}],
+            Ok,
+        )
+    except Exception as exc:
+        typer.echo(f"FAILED: {exc!r}", err=True)
+        raise typer.Exit(code=1) from exc
+    latency = time.monotonic() - t0
+    typer.echo(f"ok={result.ok} model={result.model} latency={latency:.2f}s")
+
+
+@app.command("notify-test")
+def notify_test() -> None:
+    """Post one test embed to the configured Discord webhook."""
+    from .notify.discord import notify_test as _notify_test
+
+    settings = util.load_settings()
+    if not settings.DISCORD_WEBHOOK_URL:
+        typer.echo("DISCORD_WEBHOOK_URL is not set (see .env)", err=True)
+        raise typer.Exit(code=1)
+    ok = _notify_test(settings.DISCORD_WEBHOOK_URL)
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def run(
+    source: list[str] | None = typer.Option(None, "--source", help="Restrict to these sources."),  # noqa: B008
+    no_llm: bool = typer.Option(False, "--no-llm", help="Skip LLM assessment."),
+) -> None:
+    """Fetch from all sources, dedup, score, notify."""
+    from .pipeline import ProfileMissing, RunInProgress, run_once
+
+    util.setup_logging()
+    settings = util.load_settings()
+    _ensure_data_dir(settings)
+    cfg = util.load_cfg(settings)
+    profile = util.load_profile(settings)
+    if profile is None:
+        typer.echo("profile.yaml missing: run `stellenradar init` first", err=True)
+        raise typer.Exit(code=1)
+    try:
+        run_id = run_once(settings, cfg, profile, only_sources=set(source) if source else None, use_llm=not no_llm)
+    except (RunInProgress, ProfileMissing) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    conn = util.get_conn(settings)
+    row = conn.execute("SELECT stats_json, errors_json, status FROM runs WHERE id = ?", (run_id,)).fetchone()
+    conn.close()
+    import json
+
+    stats = json.loads(row["stats_json"])
+    errors = json.loads(row["errors_json"])
+    typer.echo(f"run #{run_id} status={row['status']}")
+    for key in ("new", "attached", "repost", "seen", "blocked", "assessed", "notified"):
+        typer.echo(f"  {key}: {stats.get(key, 0)}")
+    per_source = stats.get("per_source", {})
+    for name, counts in per_source.items():
+        typer.echo(f"  [{name}] {counts}")
+    for name, err in errors.items():
+        typer.echo(f"  ERROR [{name}]: {err}", err=True)
+
+
+@app.command()
+def rescore(
+    llm: bool = typer.Option(False, "--llm", help="Also run LLM assessments for unrated jobs."),
+) -> None:
+    """Re-run matching (blockers, BM25, final score) over all active jobs."""
+    util.setup_logging()
+    settings = util.load_settings()
+    cfg = util.load_cfg(settings)
+    profile = util.load_profile(settings)
+    if profile is None:
+        typer.echo("profile.yaml missing: run `stellenradar init` first", err=True)
+        raise typer.Exit(code=1)
+    from .matching.score import rescore
+
+    conn = util.get_conn(settings)
+    cv_text = util.read_cv_text(settings)
+    rescore(conn, profile, cv_text, cfg)
+    assessed = 0
+    if llm:
+        from .llm.assess import assess_pending
+        from .llm.client import LLMClient
+
+        client = LLMClient(settings, cfg)
+        assessed = assess_pending(conn, client, profile, cv_text, cfg)
+    conn.close()
+    typer.echo(f"rescore done; assessed {assessed} job(s)")
+
+
+@app.command("assess-all")
+def assess_all_cmd(
+    limit: int = typer.Option(0, "--limit", help="Cap the number of jobs (0 = all)."),
+) -> None:
+    """Batch LLM-assess every unrated job, with a progress bar."""
+    util.setup_logging()
+    settings = util.load_settings()
+    cfg = util.load_cfg(settings)
+    if not settings.LLM_BASE_URL or not settings.LLM_MODEL:
+        typer.echo("LLM_BASE_URL and LLM_MODEL must be set (see .env)", err=True)
+        raise typer.Exit(code=1)
+    profile = util.load_profile(settings)
+    if profile is None:
+        typer.echo("profile.yaml missing: run `stellenradar init` first", err=True)
+        raise typer.Exit(code=1)
+
+    from .llm.assess import assess_all, pending_candidates
+    from .llm.client import LLMClient
+
+    conn = util.get_conn(settings)
+    cv_text = util.read_cv_text(settings)
+    candidates = pending_candidates(conn, profile, cv_text, cfg, limit)
+    total = len(candidates)
+    if total == 0:
+        typer.echo("nothing to assess: no unrated candidate jobs")
+        conn.close()
+        return
+
+    client = LLMClient(settings, cfg)
+    done = 0
+
+    def _on_done(job_id: int, ok: bool) -> None:
+        nonlocal done
+        done += 1
+        status = "ok" if ok else "failed"
+        typer.echo(f"[{done}/{total}] job {job_id}: {status}", err=True)
+
+    ok = assess_all(conn, client, profile, cv_text, cfg, limit=limit, on_done=_on_done)
+    conn.close()
+    typer.echo(f"assessed {ok}/{total} job(s)")
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host"),
+    port: int = typer.Option(8000, "--port"),
+) -> None:
+    """Run the web UI and built-in scheduler."""
+    util.setup_logging()
+    import uvicorn
+
+    from .web.app import create_app
+
+    uvicorn.run(create_app(), host=host, port=port)
+
+
+if __name__ == "__main__":
+    app()

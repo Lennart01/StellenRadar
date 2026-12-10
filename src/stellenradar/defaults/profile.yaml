@@ -1,0 +1,16 @@
+# StellenRadar applicant profile (loaded from <data_dir>/profile.yaml by config.py).
+# Generate with: stellenradar profile init --cv path/to/cv.pdf [--force]
+name: ""
+cv_path: cv.md                 # relative to data dir; plain text/markdown extracted CV
+target_titles: []              # e.g. ["Python Entwickler", "Backend Engineer"]
+seniority: [mid, senior]       # subset of student|junior|mid|senior|lead
+must_have: []                  # each item: string or list of alternatives; ALL items required, alternatives OR'd
+nice_to_have: []
+exclude_title_keywords: []
+exclude_companies: []
+block_zeitarbeit: true
+min_salary_eur: null           # yearly; blocks only when the salary is known
+remote: any                    # any | remote_only
+languages: {german: C1, english: C1}   # A1..C2 | native
+locations:                      # each location is combined with every target_title (BA) or the first `max_title_queries` titles (scrapers)
+  - {wo: Berlin, umkreis_km: 50}

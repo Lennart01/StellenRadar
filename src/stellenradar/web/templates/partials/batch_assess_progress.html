@@ -1,0 +1,10 @@
+<div id="batch-progress" {% if running %}hx-get="/assess-all/progress" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% if running %}
+<p>Assessing {{ done }} / {{ total }} jobs…</p>
+<progress value="{{ pct }}" max="100"></progress>
+{% elif total %}
+<p>Done: {{ ok }} assessed{% if errors %}, {{ errors }} failed{% endif %}. <a href="/">View jobs</a></p>
+{% else %}
+<p>No unrated jobs to assess.</p>
+{% endif %}
+</div>
