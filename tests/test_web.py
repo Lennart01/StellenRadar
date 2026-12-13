@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +47,84 @@ def _seed_job(conn: sqlite3.Connection, title: str = "Python Entwickler", compan
     )
     conn.commit()
     return cur.lastrowid
+
+
+def _seed_scored_job(
+    conn: sqlite3.Connection,
+    title: str,
+    *,
+    llm_score: int | None = None,
+    keyword_score: float | None = None,
+    first_posted_at: str | None = None,
+    last_seen_at: str = "2026-12-10T18:00:00+00:00",
+) -> int:
+    cur = conn.execute(
+        """INSERT INTO jobs (fingerprint, title, company, title_norm, company_norm,
+                             first_seen_at, last_seen_at, first_posted_at,
+                             keyword_score, llm_score, final_score)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            f"fp-{title}",
+            title,
+            "Acme",
+            title.lower(),
+            "acme",
+            "2026-12-10T16:00:00+00:00",
+            last_seen_at,
+            first_posted_at,
+            keyword_score,
+            llm_score,
+            llm_score if llm_score is not None else keyword_score,
+        ),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_score_sort_puts_rated_jobs_above_unrated(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        _seed_scored_job(conn, "rated-low", llm_score=6, keyword_score=8.0)
+        _seed_scored_job(conn, "unrated-high-kw", keyword_score=15.0)
+        _seed_scored_job(conn, "rated-high", llm_score=90, keyword_score=12.0)
+    finally:
+        conn.close()
+    resp = client.get("/jobs?sort=score", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    order = [m.group(1) for m in re.finditer(r'href="/jobs/\d+">([^<]*)</a>', resp.text)]
+    # rated jobs first (by final score desc), then unrated by keyword score
+    assert order == ["rated-high", "rated-low", "unrated-high-kw"]
+
+
+def test_newest_sort_uses_posted_date_and_puts_undated_last(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        _seed_scored_job(conn, "undated", first_posted_at=None)
+        _seed_scored_job(conn, "old", first_posted_at="2026-11-01")
+        _seed_scored_job(conn, "newest", first_posted_at="2026-12-10")
+        _seed_scored_job(conn, "mid", first_posted_at="2026-12-05")
+    finally:
+        conn.close()
+    resp = client.get("/jobs?sort=newest", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    order = [m.group(1) for m in re.finditer(r'href="/jobs/\d+">([^<]*)</a>', resp.text)]
+    assert order == ["newest", "mid", "old", "undated"]
+
+
+def test_score_sort_is_deterministic_across_pages(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        for i in range(60):  # > PAGE_SIZE (50) -> 2 pages, all tied on score
+            _seed_scored_job(conn, f"tie {i}", keyword_score=5.0)
+    finally:
+        conn.close()
+    seen: list[str] = []
+    for page in (1, 2):
+        resp = client.get(f"/jobs?sort=score&page={page}", headers={"HX-Request": "true"})
+        assert resp.status_code == 200
+        seen += [m.group(1) for m in re.finditer(r'href="/jobs/\d+">([^<]*)</a>', resp.text)]
+    assert len(seen) == 60
+    assert len(set(seen)) == 60  # no row appears on two pages
 
 
 def test_stage_missing_job_returns_404(client: TestClient) -> None:

@@ -81,7 +81,24 @@ def _job_rows(conn: sqlite3.Connection, filters: dict) -> tuple[list[sqlite3.Row
         where.append("EXISTS (SELECT 1 FROM postings p WHERE p.job_id = j.id AND p.source = ?)")
         params.append(filters["source"])
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
-    order = "j.final_score DESC NULLS LAST, j.keyword_score DESC" if filters["sort"] == "score" else "j.last_seen_at DESC"
+    # Score sort: LLM-rated jobs first (final_score is the LLM's fit score),
+    # then unrated jobs by keyword score. Ties break on id so pagination is
+    # deterministic. Newest sort: first_posted_at (when the employer posted
+    # it), jobs without a posted date last, then last_seen_at, then id.
+    if filters["sort"] == "score":
+        order = (
+            "(j.llm_score IS NOT NULL) DESC, "
+            "COALESCE(j.final_score, 0) DESC, "
+            "COALESCE(j.keyword_score, 0) DESC, "
+            "j.id ASC"
+        )
+    else:
+        order = (
+            "(j.first_posted_at IS NOT NULL) DESC, "
+            "j.first_posted_at DESC, "
+            "j.last_seen_at DESC, "
+            "j.id ASC"
+        )
 
     count_sql = f"SELECT COUNT(*) FROM jobs j {where_sql}"
     total = conn.execute(count_sql, params).fetchone()[0]
