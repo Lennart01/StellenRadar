@@ -21,10 +21,6 @@ from .client import LLMClient, LLMOutputError
 
 log = logging.getLogger(__name__)
 
-# A job whose assessment failed this often is left alone until its description,
-# the profile or the prompt version changes (the assessment row is then replaced).
-MAX_ASSESS_ATTEMPTS = 3
-
 LanguageRequired = Literal["none", "A1", "A2", "B1", "B2", "C1", "C2", "native", "unknown"]
 
 
@@ -80,13 +76,12 @@ def _store_assessment(
     result_json = result.model_dump_json() if result is not None else None
     conn.execute(
         """INSERT INTO assessments
-             (job_id, profile_hash, prompt_version, model, result_json, error, created_at, attempts)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             (job_id, profile_hash, prompt_version, model, result_json, error, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(job_id, profile_hash, prompt_version) DO UPDATE SET
              model = excluded.model, result_json = excluded.result_json,
-             error = excluded.error, created_at = excluded.created_at,
-             attempts = CASE WHEN excluded.error IS NULL THEN 0 ELSE assessments.attempts + 1 END""",
-        (job_id, phash, prompts.ASSESS_PROMPT_VERSION, model, result_json, error, now, 0 if error is None else 1),
+             error = excluded.error, created_at = excluded.created_at""",
+        (job_id, phash, prompts.ASSESS_PROMPT_VERSION, model, result_json, error, now),
     )
     if result is not None:
         # fill in null salary / remote fields the posting did not provide
@@ -136,8 +131,10 @@ def pending_candidates(
     """Ids of unrated candidate jobs, best keyword score first.
 
     A candidate: active, not hidden, not blocked, long enough description, and
-    no successful assessment for the current profile hash / prompt version, and
-    fewer than MAX_ASSESS_ATTEMPTS failed attempts.
+    no successful assessment for the current profile hash / prompt version.
+    Failed assessments are retried on the next run (the error row is replaced
+    when a later attempt succeeds or fails again); a persistently failing job
+    costs its slot every run but must never be stranded unrated.
     Every such job is assessed; the BM25 keyword score only orders the batch.
     `limit` caps the batch; a falsy limit (0/None) means unlimited.
     """
@@ -148,9 +145,9 @@ def pending_candidates(
                AND NOT EXISTS (
                  SELECT 1 FROM assessments a
                  WHERE a.job_id = j.id AND a.profile_hash = ? AND a.prompt_version = ?
-                   AND (a.error IS NULL OR a.attempts >= ?))
+                   AND a.error IS NULL)
              ORDER BY j.keyword_score DESC"""
-    params: list[object] = [MIN_DESCRIPTION_CHARS, phash, prompts.ASSESS_PROMPT_VERSION, MAX_ASSESS_ATTEMPTS]
+    params: list[object] = [MIN_DESCRIPTION_CHARS, phash, prompts.ASSESS_PROMPT_VERSION]
     if limit:
         sql += " LIMIT ?"
         params.append(limit)

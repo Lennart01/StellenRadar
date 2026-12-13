@@ -1,10 +1,8 @@
-import pytest
 
 from stellenradar.config import AppConfig
 from stellenradar.dedup import upsert_posting
 from stellenradar.llm import assess
 from stellenradar.llm.assess import (
-    MAX_ASSESS_ATTEMPTS,
     Assessment,
     assess_all,
     assess_pending,
@@ -49,15 +47,30 @@ def _seed(conn, now, company: str) -> int:
     return conn.execute("SELECT id FROM jobs WHERE company = ?", (company,)).fetchone()[0]
 
 
-def test_job_failing_three_times_leaves_the_queue(conn, now):
+def test_job_failing_repeatedly_stays_in_the_queue(conn, now):
+    """A failed assessment must never strand a job: it is retried every run."""
     job_id = _seed(conn, now, "Acme")
     cfg = AppConfig()
     client = FakeClient(fail=True)
-    for attempt in range(MAX_ASSESS_ATTEMPTS):
-        assert pending_candidates(conn, PROFILE, "", cfg) == [job_id], attempt
+    for _ in range(5):
+        assert pending_candidates(conn, PROFILE, "", cfg) == [job_id]
         assess_all(conn, client, PROFILE, "", cfg)
-    assert pending_candidates(conn, PROFILE, "", cfg) == []
-    assert client.calls == MAX_ASSESS_ATTEMPTS
+    assert client.calls == 5
+    row = conn.execute("SELECT error FROM assessments WHERE job_id = ?", (job_id,)).fetchone()
+    assert row["error"] is not None
+
+
+def test_failed_job_is_assessed_after_the_endpoint_recovers(conn, now):
+    """The bug this replaces: after 3 failures the job was never re-queued."""
+    job_id = _seed(conn, now, "Acme")
+    cfg = AppConfig()
+    for _ in range(3):
+        assess_all(conn, FakeClient(fail=True), PROFILE, "", cfg)
+    assert pending_candidates(conn, PROFILE, "", cfg) == [job_id]
+    assert assess_all(conn, FakeClient(), PROFILE, "", cfg) == 1
+    row = conn.execute("SELECT error, result_json FROM assessments WHERE job_id = ?", (job_id,)).fetchone()
+    assert row["error"] is None
+    assert row["result_json"] is not None
 
 
 def test_zero_cap_makes_no_llm_calls(conn, now):
@@ -111,12 +124,12 @@ def test_job_without_prompt_still_counts_toward_progress(conn, now, monkeypatch)
     assert sorted(done) == sorted([(first, False), (second, True)])
 
 
-@pytest.mark.parametrize("failures,expected", [(1, 1), (2, 2)])
-def test_success_resets_the_attempt_counter(conn, now, failures, expected):
+def test_success_replaces_the_error_row(conn, now):
     job_id = _seed(conn, now, "Acme")
     cfg = AppConfig()
-    for _ in range(failures):
-        assess_all(conn, FakeClient(fail=True), PROFILE, "", cfg)
-    assert conn.execute("SELECT attempts FROM assessments WHERE job_id = ?", (job_id,)).fetchone()[0] == expected
+    assess_all(conn, FakeClient(fail=True), PROFILE, "", cfg)
     assess_all(conn, FakeClient(), PROFILE, "", cfg)
-    assert conn.execute("SELECT attempts FROM assessments WHERE job_id = ?", (job_id,)).fetchone()[0] == 0
+    rows = conn.execute("SELECT error, result_json FROM assessments WHERE job_id = ?", (job_id,)).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["error"] is None
+    assert rows[0]["result_json"] is not None
