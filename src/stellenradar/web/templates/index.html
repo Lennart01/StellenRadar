@@ -17,7 +17,7 @@
     <input type="search" name="q" value="{{ filters.q }}" placeholder="title or company">
   </label>
   <label>Min score
-    <input type="number" name="min_score" value="{{ filters.min_score }}" min="0" max="100" step="5" style="width:6rem">
+    <input type="number" name="min_score" value="{{ '' if filters.min_score is none else filters.min_score }}" min="0" max="100" step="5" style="width:6rem">
   </label>
   <label>Source
     <select name="source">

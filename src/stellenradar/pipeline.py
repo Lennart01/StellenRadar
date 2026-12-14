@@ -53,6 +53,8 @@ def claim_run(conn: sqlite3.Connection) -> int:
             cutoff,
         ),
     )
+    # commit the stale-fail on its own: an IntegrityError below must not roll it back
+    conn.commit()
     try:
         cur = conn.execute(
             "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
@@ -115,7 +117,18 @@ def run_once(
         conn.close()
         raise ProfileMissing(message)
 
-    stats = {"new": 0, "attached": 0, "repost": 0, "seen": 0, "blocked": 0, "assessed": 0, "notified": 0}
+    # "repost" is the repost_count delta from recount_reposts (set below); upsert-level
+    # reactivations are counted separately as "repost_events".
+    stats = {
+        "new": 0,
+        "attached": 0,
+        "repost": 0,
+        "repost_events": 0,
+        "seen": 0,
+        "blocked": 0,
+        "assessed": 0,
+        "notified": 0,
+    }
     per_source: dict[str, dict] = {}
     errors: dict[str, str] = {}
     client: httpx.Client | None = None
@@ -167,7 +180,10 @@ def run_once(
                 for posting in postings:
                     result = upsert_posting(conn, posting, seen_at)
                     counts[result] += 1
-                    stats[result] += 1
+                    if result == "repost":
+                        stats["repost_events"] += 1
+                    else:
+                        stats[result] += 1
                 for source_id in failed_details:
                     conn.execute(
                         "UPDATE postings SET desc_attempts = desc_attempts + 1 WHERE source = ? AND source_id = ?",

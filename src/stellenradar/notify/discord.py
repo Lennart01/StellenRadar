@@ -105,8 +105,9 @@ def notify_new(conn: sqlite3.Connection, webhook_url: str, cfg: AppConfig) -> in
                 now = utcnow()
                 for row in chunk:
                     conn.execute("UPDATE jobs SET notified_at = ? WHERE id = ?", (now, row["id"]))
+                # commit per chunk: a later failure must not re-notify already-posted jobs
+                conn.commit()
                 notified += len(chunk)
-    conn.commit()
     return notified
 
 

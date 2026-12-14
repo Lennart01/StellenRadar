@@ -125,6 +125,13 @@ class StellenanzeigenSource:
                     self.report.yielded += 1
                     yield card
                 if not new_cards:
+                    if page == self._cfg.max_pages and len(cards) > 0:
+                        # a full page that yielded no new cards at max_pages: the crawl
+                        # stopped early and later pages may hold unseen postings
+                        self.report.truncated = True
+                        self.report.warnings.append(
+                            f"stellenanzeigen: max_pages={self._cfg.max_pages} reached for '{title}'; crawl truncated"
+                        )
                     break
             else:
                 # no break: every page brought new cards, so more results may exist beyond max_pages

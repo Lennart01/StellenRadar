@@ -62,15 +62,25 @@ class XingSource:
         None: FlareSolverr failed (error recorded, source stops for this run).
         "": Xing answered 404/410, i.e. the page does not exist (not a failure).
         """
-        try:
-            resp = httpx.post(
-                f"{self._flaresolverr_url}/v1",
-                json={"cmd": "request.get", "url": url, "maxTimeout": FLARESOLVERR_MAX_TIMEOUT_MS},
-                timeout=FLARESOLVERR_CLIENT_TIMEOUT_S,
-            )
-            data = resp.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            self._fail(f"request failed: {exc!r}")
+        data: dict | None = None
+        last_exc: Exception | None = None
+        # one retry: a single FlareSolverr blip must not kill the whole source for the run
+        for attempt in range(2):
+            if attempt:
+                time.sleep(2.0)
+            try:
+                resp = httpx.post(
+                    f"{self._flaresolverr_url}/v1",
+                    json={"cmd": "request.get", "url": url, "maxTimeout": FLARESOLVERR_MAX_TIMEOUT_MS},
+                    timeout=FLARESOLVERR_CLIENT_TIMEOUT_S,
+                )
+                data = resp.json()
+                last_exc = None
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                last_exc = exc
+        if last_exc is not None:
+            self._fail(f"request failed: {last_exc!r}")
             return None
         solution = data.get("solution") if isinstance(data, dict) else None
         if not isinstance(solution, dict):
@@ -115,6 +125,13 @@ class XingSource:
                         self.report.yielded += 1
                         yield card
                     if len(cards) + external < PAGE_SIZE or not new_cards:
+                        if page == self._cfg.max_pages and len(cards) + external >= PAGE_SIZE:
+                            # a full page that yielded no new cards at max_pages: the crawl
+                            # stopped early and later pages may hold unseen postings
+                            self.report.truncated = True
+                            self.report.warnings.append(
+                                f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {search.wo}; crawl truncated"
+                            )
                         break
                 else:
                     # no break: every page was full, so more results exist beyond max_pages

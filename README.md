@@ -8,8 +8,21 @@ matching, Discord alerts, and an application Kanban board.
 ```bash
 cp .env.example .env       # fill in LLM endpoint / Discord webhook / BASIC_AUTH_*
 docker compose up -d --build
-# open http://127.0.0.1:8000 (Caddy basic auth: BASIC_AUTH_USER / BASIC_AUTH_PASSWORD)
 ```
+
+The stack runs behind Caddy (basic auth: `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD`).
+No port is published to the host by default (deliberate: expose it yourself). To reach
+the UI, either publish Caddy in your own compose override:
+
+```yaml
+services:
+  caddy:
+    ports:
+      - "127.0.0.1:8000:8000"
+```
+
+or put a host reverse proxy in front of the Caddy container, or use
+`docker compose port caddy 8000` / `docker compose exec` for quick checks.
 
 Or run locally with [uv](https://docs.astral.sh/uv/):
 
@@ -25,7 +38,11 @@ uv run stellenradar serve
 
 - `data/config.yaml` — sources, schedule, LLM and notify settings.
 - `data/profile.yaml` — your search profile (titles, must-haves, seniority, languages).
-- `.env` — `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DISCORD_WEBHOOK_URL`, `FLARESOLVERR_URL` (needed for xing).
+- `.env` — `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DISCORD_WEBHOOK_URL`, `FLARESOLVERR_URL`
+  (only for local runs; docker compose sets it automatically — do not set it there).
+
+Security note: the web UI has no CSRF tokens and no per-user accounts. Keep it bound to
+localhost / behind your own auth proxy; do not expose it directly to the internet.
 
 The LLM runs through any OpenAI-compatible endpoint (e.g. an on-prem Qwen on vLLM).
 Check it with `uv run stellenradar test-llm`.

@@ -45,7 +45,10 @@ llm:
   concurrency: 2
   # 0 = skip LLM assessment in scheduled/CLI runs; null = no cap
   max_jobs_per_run: 50
-  # Upper bound for the web UI "Assess all" button; null = no limit.
+  # Upper bound for the web UI "Assess all" button; null = no limit; 0 disables the
+  # batch entirely. Worst-case wall time per run: ~max_jobs_per_run/concurrency
+  # jobs x 2 parse attempts x 3 SDK attempts x timeout_s (a hung-but-accepting
+  # endpoint can occupy a run for hours; lower timeout_s if that matters).
   batch_max_jobs: null
   timeout_s: 180
   temperature: 0.2

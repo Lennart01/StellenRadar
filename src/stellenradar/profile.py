@@ -16,13 +16,13 @@ RemotePolicy = Literal["any", "remote_only"]
 
 class Location(BaseModel):
     wo: str
-    umkreis_km: int = 50
+    umkreis_km: int = Field(default=50, ge=1)
 
 
 class SearchQuery(BaseModel):
     was: str
     wo: str
-    umkreis_km: int = 50
+    umkreis_km: int = Field(default=50, ge=1)
 
 
 class Languages(BaseModel):
@@ -92,4 +92,6 @@ def load_profile(data_dir: Path) -> Profile | None:
         return None
     with path.open("rb") as fh:
         raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise TypeError(f"{path}: profile.yaml must contain a YAML mapping, got {type(raw).__name__}")
     return Profile.model_validate(raw)

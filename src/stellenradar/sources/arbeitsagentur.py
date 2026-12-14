@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 
@@ -85,8 +86,15 @@ class ArbeitsagenturSource:
                 if posting is not None:
                     self.report.yielded += 1
                     yield posting
-            if max_ergebnisse and page * self._cfg.page_size >= max_ergebnisse:
+            # stop on what was ACTUALLY fetched, not on the requested page_size: the
+            # gateway may cap `size` below our request, and an early stop reported as
+            # healthy would let the pipeline ghost-mark the unfetched postings.
+            if max_ergebnisse and self.report.fetched >= max_ergebnisse:
                 return
+            if page == self._cfg.max_pages:
+                # max_pages exhausted with results still ahead: a truncated crawl
+                # proves nothing about the postings it did not reach.
+                self.report.truncated = True
             page += 1
 
     def _map_item(self, item: dict) -> Posting | None:
@@ -102,17 +110,20 @@ class ArbeitsagenturSource:
             ort = ((loc.get("adresse") or {}).get("ort") or "").strip()
             if ort:
                 ort_vals.append(ort)
-        city = ort_vals[0] if ort_vals else ""
+        first_ort = ort_vals[0] if ort_vals else ""
+        city = _metro_city(first_ort)
         location_raw = ", ".join(ort_vals)
         remote_val = item.get("homeofficemoeglich")
-        remote = True if remote_val else None
+        # tri-state: True (home office allowed), False (explicitly no), None (field absent)
+        remote = True if remote_val else (False if remote_val is False else None)
 
         salary_min = salary_max = None
         verg = (item.get("verguetungsangabe") or "").upper()
         if verg == "JAHRESGEHALT":
             salary_min = _as_int(item.get("gehaltsspanneVon"))
             salary_max = _as_int(item.get("gehaltsspanneBis"))
-        elif verg == "MONATSGEHALT":  # unverified value; multiply by 12
+        elif verg == "MONATSGEHALT":  # UNVERIFIED: assumes the span is monthly and multiplies by 12.
+            # Confirm against a live BA posting with a monthly salary before trusting these.
             lo = _as_int(item.get("gehaltsspanneVon"))
             hi = _as_int(item.get("gehaltsspanneBis"))
             salary_min = lo * 12 if lo is not None else None
@@ -167,6 +178,29 @@ class ArbeitsagenturSource:
             return True
         attempts = self._detail_attempts(self.name, posting.source_id)
         return attempts is not None and attempts < MAX_DESC_ATTEMPTS
+
+
+# "Poing bei München" / "Taufkirchen, Kreis München" are Munich metro towns. Other portals
+# list the same opening under the metro city, so BA must normalize to it as well or the
+# fingerprints never match and one opening becomes two jobs.
+_SUBURB_PATTERNS = (
+    re.compile(r"\s+bei\s+([A-Za-zÄÖÜäöüß][\wÄÖÜäöüß\- ]*)$"),
+    re.compile(r",\s*kr(?:eis)?\s+([A-Za-zÄÖÜäöüß][\wÄÖÜäöüß\- ]*)$", re.IGNORECASE),
+    re.compile(r",\s*landkreis\s+([A-Za-zÄÖÜäöüß][\wÄÖÜäöüß\- ]*)$", re.IGNORECASE),
+)
+
+
+def _metro_city(ort: str) -> str:
+    """The metro city a suburb belongs to, or the ort itself."""
+    # match the suburb patterns on the FULL ort first: "Taufkirchen, Kreis München"
+    # only yields its metro city when the comma split happens afterwards.
+    for pattern in _SUBURB_PATTERNS:
+        m = pattern.search(ort)
+        if m:
+            metro = m.group(1).strip()
+            if metro:
+                return metro
+    return ort.split(",")[0].strip()
 
 
 def _as_int(value: object) -> int | None:

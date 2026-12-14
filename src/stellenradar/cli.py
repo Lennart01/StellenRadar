@@ -52,15 +52,19 @@ def profile_init(
         raise typer.BadParameter("LLM_BASE_URL and LLM_MODEL must be set (see .env)")
     profile_path = settings.data_dir / "profile.yaml"
     if profile_path.exists() and not force:
-        typer.echo(f"{profile_path} already exists; pass --force to overwrite", err=True)
-        raise typer.Exit(code=1)
+        # _ensure_data_dir copies the packaged default; an untouched copy must not
+        # block the documented fresh-install flow. A user-edited profile still does.
+        untouched = profile_path.read_bytes() == (DEFAULTS_DIR / "profile.yaml").read_bytes()
+        if not untouched:
+            typer.echo(f"{profile_path} already exists; pass --force to overwrite", err=True)
+            raise typer.Exit(code=1)
 
     from .llm.client import LLMClient
     from .llm.profile_from_cv import draft_profile, extract_cv_text
 
     try:
         cv_text = extract_cv_text(cv)
-    except (ValueError, OSError) as exc:
+    except Exception as exc:  # pypdf raises PdfReadError, not ValueError/OSError
         raise typer.BadParameter(f"cannot read CV {cv}: {exc}") from exc
     cfg = util.load_cfg(settings)
     client = LLMClient(settings, cfg)
@@ -162,7 +166,7 @@ def run(
     stats = json.loads(row["stats_json"])
     errors = json.loads(row["errors_json"])
     typer.echo(f"run #{run_id} status={row['status']}")
-    for key in ("new", "attached", "repost", "seen", "blocked", "assessed", "notified"):
+    for key in ("new", "attached", "repost", "repost_events", "seen", "blocked", "assessed", "notified"):
         typer.echo(f"  {key}: {stats.get(key, 0)}")
     per_source = stats.get("per_source", {})
     for name, counts in per_source.items():
@@ -222,7 +226,12 @@ def assess_all_cmd(
 
     conn = util.get_conn(settings)
     cv_text = util.read_cv_text(settings)
-    candidates = pending_candidates(conn, profile, cv_text, cfg, max_limit(limit, cfg))
+    effective = max_limit(limit, cfg)
+    if effective == 0:  # llm.batch_max_jobs: 0 disables the batch
+        typer.echo("batch assessment disabled (llm.batch_max_jobs: 0)")
+        conn.close()
+        return
+    candidates = pending_candidates(conn, profile, cv_text, cfg, effective)
     total = len(candidates)
     if total == 0:
         typer.echo("nothing to assess: no unrated candidate jobs")
@@ -238,7 +247,7 @@ def assess_all_cmd(
         status = "ok" if ok else "failed"
         typer.echo(f"[{done}/{total}] job {job_id}: {status}", err=True)
 
-    ok = assess_all(conn, client, profile, cv_text, cfg, limit=max_limit(limit, cfg) or 0, on_done=_on_done)
+    ok = assess_all(conn, client, profile, cv_text, cfg, limit=effective, on_done=_on_done)
     conn.close()
     typer.echo(f"assessed {ok}/{total} job(s)")
 

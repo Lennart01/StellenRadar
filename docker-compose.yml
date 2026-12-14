@@ -9,7 +9,8 @@ services:
     volumes:
       - ./data:/data
     depends_on:
-      - flaresolverr
+      flaresolverr:
+        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
@@ -21,6 +22,12 @@ services:
       LOG_LEVEL: info
     ports:
       - "127.0.0.1:8191:8191"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8191/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
     restart: unless-stopped
 
   # Reverse proxy in front of the web UI: listens on 8000, proxies everything

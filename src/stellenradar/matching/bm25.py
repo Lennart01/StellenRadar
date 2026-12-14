@@ -250,6 +250,14 @@ def _query_tokens(profile: Profile) -> list[str]:
     return tokens
 
 
+# Reference document length for the BM25 length normalization: a realistic
+# job description is a few hundred tokens. Normalizing against the (tiny)
+# ideal-document length instead made every real description score far below
+# the ideal (length penalty b*len/ideal_len exploded), inverting the LLM
+# queue: title-only jobs outranked jobs with real matching descriptions.
+_REFERENCE_LEN = 500
+
+
 def keyword_scores(jobs: list[sqlite3.Row], profile: Profile) -> dict[int, float]:
     """BM25 keyword scores (0..100) against a fixed ideal document.
 
@@ -260,10 +268,11 @@ def keyword_scores(jobs: list[sqlite3.Row], profile: Profile) -> dict[int, float
     title-only match could score 100), and rank_bm25's idf/avgdl make even
     same-corpus normalization corpus-size dependent. Instead each job is scored
     with BM25 tf-saturation (k1=1.2, b=0.75) against a fixed reference:
-    avgdl = length of an ideal document containing every query token three
-    times, idf = 1. Scores are then independent of the batch, comparable
-    across runs, and a perfect match reaches 100. Jobs without a description
-    are capped at 50: title tokens alone must not clear the LLM gate.
+    avgdl = _REFERENCE_LEN (a realistic description length), idf = 1. Scores
+    are independent of the batch, comparable across runs, and a document
+    containing every query token at realistic density reaches ~100. Jobs
+    without a description are capped at 50: title tokens alone must not clear
+    the LLM gate.
     """
     if not jobs:
         return {}
@@ -271,22 +280,22 @@ def keyword_scores(jobs: list[sqlite3.Row], profile: Profile) -> dict[int, float
     if not query:
         return {job["id"]: 0.0 for job in jobs}
     k1, b = 1.2, 0.75
-    ideal_len = 3 * len(query)
 
     def saturation(tokens: list[str]) -> float:
         total = 0.0
         for tok in query:
             tf = tokens.count(tok)
             if tf:
-                total += (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * len(tokens) / ideal_len))
+                total += (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * len(tokens) / _REFERENCE_LEN))
         return total
 
+    # ideal document: every query token three times (the density a perfect match has)
     ideal_score = saturation([tok for tok in query for _ in range(3)])
     if ideal_score <= 0:
         return {job["id"]: 0.0 for job in jobs}
     scores: dict[int, float] = {}
     for job in jobs:
-        tokens = tokenize(job["title_norm"]) * 3 + tokenize(job["description"] or "")
+        tokens = tokenize(job["title_norm"]) + tokenize(job["description"] or "")
         score = 100.0 * min(1.0, saturation(tokens) / ideal_score)
         if not (job["description"] or "").strip():
             score = min(score, 50.0)

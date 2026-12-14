@@ -33,6 +33,29 @@ class ScheduleCfg(BaseModel):
     cron: str = "0 7,13,19 * * *"
     timezone: str = "Europe/Berlin"
 
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, v: str) -> str:
+        # fail at config load, not at server start (CronTrigger.from_crontab raises ValueError)
+        from apscheduler.triggers.cron import CronTrigger
+
+        try:
+            CronTrigger.from_crontab(v)
+        except ValueError as exc:
+            raise ValueError(f"schedule.cron is not a valid crontab: {v!r} ({exc})") from exc
+        return v
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError(f"schedule.timezone is not a known IANA timezone: {v!r}") from exc
+        return v
+
 
 class ArbeitsagenturCfg(BaseModel):
     enabled: bool = True

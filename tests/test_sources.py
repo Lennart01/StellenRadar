@@ -131,8 +131,11 @@ def test_arbeitsagentur_no_window_sends_no_date_param():
     postings = list(src.fetch(PROFILE))
     assert len(postings) == 5  # fixture has 5 items, incl. 2025-07-13
     assert all("veroeffentlichtseit" not in p for p in seen_params)
-    assert src.report.fetched == 10  # fixture served twice: page 1 full, page 2 repeats it
+    # the stop condition counts ACTUALLY fetched items against maxErgebnisse (192):
+    # the fixture is served until max_pages (10) is exhausted, 5 items per page
+    assert src.report.fetched == 50
     assert src.report.yielded == 5
+    assert src.report.truncated  # 50 < 192: the crawl stopped before the end
     assert src.report.errors == []
 
 

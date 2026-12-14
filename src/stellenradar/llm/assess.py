@@ -73,6 +73,16 @@ def _store_assessment(
 ) -> None:
     phash = profile_hash(profile, cv_text)
     now = utcnow()
+    if result is None:
+        # A failed attempt must not destroy a stored rating: keep the successful row
+        # (result_json AND error) untouched so rescore keeps using it.
+        existing = conn.execute(
+            """SELECT result_json FROM assessments
+               WHERE job_id = ? AND profile_hash = ? AND prompt_version = ? AND result_json IS NOT NULL""",
+            (job_id, phash, prompts.ASSESS_PROMPT_VERSION),
+        ).fetchone()
+        if existing is not None:
+            return
     result_json = result.model_dump_json() if result is not None else None
     conn.execute(
         """INSERT INTO assessments
@@ -149,6 +159,8 @@ def pending_candidates(
              ORDER BY j.keyword_score DESC"""
     params: list[object] = [MIN_DESCRIPTION_CHARS, phash, prompts.ASSESS_PROMPT_VERSION]
     if limit:
+        # contract: a falsy limit (0/None) means unlimited here; max_limit() maps a
+        # configured batch_max_jobs=0 to None before calling, so 0 never reaches SQL.
         sql += " LIMIT ?"
         params.append(limit)
     return [row["id"] for row in conn.execute(sql, params).fetchall()]
@@ -158,8 +170,12 @@ def max_limit(limit: int | None, cfg: AppConfig) -> int | None:
     """Effective batch cap: the tighter of `limit` and llm.batch_max_jobs.
 
     batch_max_jobs is the configured upper bound for "assess all"; a None
-    `limit` means "no caller cap", not "unlimited".
+    `limit` means "no caller cap", not "unlimited". A configured 0 disables
+    the batch and is returned as 0 — callers must check for 0 before calling
+    pending_candidates (whose falsy-limit contract means unlimited).
     """
+    if cfg.llm.batch_max_jobs == 0:
+        return 0
     caps = [x for x in (limit, cfg.llm.batch_max_jobs) if x]
     return min(caps) if caps else None
 

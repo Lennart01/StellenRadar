@@ -22,6 +22,16 @@ GERMAN_CITIES = (
     "düsseldorf", "leipzig", "dortmund", "essen", "bremen", "dresden", "hannover",
     "nürnberg", "nuremberg", "karlsruhe", "mannheim", "bonn", "münster", "aachen",
     "freiburg", "heidelberg", "potsdam", "augsburg", "wiesbaden", "kiel", "mainz", "regensburg",
+    # second tier: without these, ATS postings in these cities were silently dropped
+    "tübingen", "ulm", "heilbronn", "pforzheim", "konstanz", "ingolstadt", "würzburg",
+    "offenburg", "baden-baden", "rastatt", "reutlingen", "erlangen", "salzgitter", "wolfsburg",
+    "rosenheim", "landshut", "görlitz", "zwickau", "chemnitz", "jena", "erfurt", "göttingen",
+    "coburg", "bayreuth", "bamberg", "ansbach", "schweinfurt", "aschaffenburg", "worms",
+    "speyer", "kaiserslautern", "trier", "koblenz", "siegen", "marburg", "giessen", "fulda",
+    "kassel", "hamm", "bochum", "dortmund", "lübeck", "rostock", "schwerin", "greifswald",
+    "cottbus", "erfurth", "weimar", "dessau", "halle", "magdeburg", "prenzlau", "angermünde",
+    "neustrelitz", "demmin", "stargard", "greiz", "hoyerswerda", "bauzan", "bernburg",
+    "naumburg",
 )
 
 _GERMANY_WORDS = re.compile(r"\b(germany|deutschland|emea)\b", re.IGNORECASE)

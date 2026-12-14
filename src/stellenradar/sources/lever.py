@@ -39,6 +39,9 @@ class LeverSource:
                 self.report.errors.append(f"{entry}: {exc!r}")
                 continue
             if not isinstance(data, list):
+                # a renamed/removed slug can answer with an error payload instead of a
+                # list; skipping silently would let a dead board hide in a healthy run
+                self.report.errors.append(f"{entry}: unexpected response (not a list)")
                 continue
             self.report.fetched += len(data)
             for item in data:

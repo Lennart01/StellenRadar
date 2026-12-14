@@ -15,19 +15,26 @@ STAFFING_AGENCIES = (
     "start people",
 )
 
+# \w* suffixes: the common compounds (Zeitarbeitsvertrag, Personaldienstleistung/en) must match too.
 _ZEITARBEIT_DESC = re.compile(
-    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit|personaldienstleister|im auftrag unseres kunden|für unseren kunden)\b"
+    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|im auftrag unseres kunden|für unseren(?:e)?n? kunde[n]?\b|für unsere kunde[n]?\b)"
 )
 
-# seniority classification, in this order; first match wins
+# seniority classification, in this order; first match wins.
+# Every alternative is word-bounded: unanchored substrings false-blocked real titles
+# ("synthesis" matched thesis, "head office" matched head of, "tourleiter" matched leiter).
 _SENIORITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("student", re.compile(r"werkstudent|praktikum|praktikant|\bintern\b|internship|ausbildung|azubi|duales studium|abschlussarbeit|thesis|bachelorand|masterand")),
+    ("student", re.compile(
+            r"\bwerkstudent(en)?\b|\bpraktikum\b|\bpraktikant(in)?\b|\bintern\b|\binternship\b"
+            r"|\bausbildung\b|\bazubi\b|\bduales studium\b|\babschlussarbeit\b|\bthesis\b"
+            r"|\bbachelorand\b|\bmasterand\b|\bstudent(en)?\b|\bstudents\b"
+        )),
     ("lead", re.compile(
-            r"\blead\b|principal|\bstaff\b|head of|leiter"
+            r"\blead\b|\bprincipal\b|\bstaff\b|\bhead of\b|\bleiter\b|\bleiter(in)?\b"
             r"|\b(?!(?:ein|ab|an|um|zu|weiter|rohr|strom|über|ueber|wasser|gas|fern|durch)leitung\b)\w*leitung\b"
         )),
-    ("senior", re.compile(r"senior|\bsr\b(?!\.)|\berfahr")),
-    ("junior", re.compile(r"junior|\bjr\b|einsteiger|graduate|trainee|absolvent")),
+    ("senior", re.compile(r"\bsenior\b|\bseniorin\b|\bsr\b(?!\.)|\berfahr\w*\b")),
+    ("junior", re.compile(r"\bjunior\b|\bjuniorin\b|\bjr\b|\beinsteiger\b|\bgraduate\b|\btrainee\b|\babsolvent(in)?\b")),
 ]
 
 LANG_ORDER = {"none": 0, "A1": 1, "A2": 2, "B1": 3, "B2": 4, "C1": 5, "C2": 6, "native": 7}
@@ -88,16 +95,18 @@ def pre_blockers(job: sqlite3.Row, profile: Profile) -> list[str]:
             if not any(_term_pattern(alt).search(haystack) for alt in alternatives):
                 reasons.append("missing:" + "|".join(alternatives))
 
-    # excluded titles
+    # excluded titles (word-bounded: "test" must not block "latest cloud engineer")
     for kw in profile.exclude_title_keywords:
-        if kw.casefold() in title_norm:
+        if _term_pattern(kw).search(title_norm):
             reasons.append(f"excluded_title:{kw}")
 
     # excluded companies
     if any(norm_company(x) == company_norm for x in profile.exclude_companies):
         reasons.append("excluded_company")
 
-    # salary
+    # salary: block only when the CEILING is known and below the minimum. A known floor
+    # below the minimum does not prove the job pays below it (open-ended tops are common),
+    # so salary_min alone never blocks.
     if profile.min_salary_eur is not None and job["salary_max"] is not None and job["salary_max"] < profile.min_salary_eur:
         reasons.append("salary_below_min")
 
@@ -120,7 +129,8 @@ def post_blockers(a: object, profile: Profile) -> list[str]:
     if english_required != "unknown" and LANG_ORDER.get(english_required, 0) > LANG_ORDER.get(profile.languages.english, 0):
         reasons.append("english_level")
 
-    if profile.remote == "remote_only" and getattr(a, "remote", "unknown") == "onsite":
+    # remote_only means no office days: onsite AND hybrid both violate it
+    if profile.remote == "remote_only" and getattr(a, "remote", "unknown") in ("onsite", "hybrid"):
         reasons.append("not_remote")
 
     if profile.min_salary_eur is not None:

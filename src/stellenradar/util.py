@@ -69,7 +69,12 @@ def read_cv_text(settings: Settings) -> str:
         log.warning("cv_path %r escapes the data dir; ignoring", cv_rel)
         return ""
     if cv_path.exists():
-        return cv_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            return cv_path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, UnicodeDecodeError) as exc:
+            # a directory, permission problem or broken encoding must not kill a run
+            log.warning("could not read cv_path %r: %r", cv_path, exc)
+            return ""
     return ""
 
 

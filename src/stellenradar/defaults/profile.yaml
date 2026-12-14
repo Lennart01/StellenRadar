@@ -9,7 +9,7 @@ nice_to_have: []
 exclude_title_keywords: []
 exclude_companies: []
 block_zeitarbeit: true
-min_salary_eur: null           # yearly; blocks only when the salary is known
+min_salary_eur: null           # yearly; blocks only when the salary CEILING is known and below it (a known floor never blocks: open-ended tops are common)
 remote: any                    # any | remote_only
 languages: {german: C1, english: C1}   # A1..C2 | native
 locations:                      # each location is combined with every target_title (BA) or the first `max_title_queries` titles (scrapers)

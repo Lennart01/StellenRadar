@@ -106,7 +106,13 @@ class JobSpySource:
             for warning in retry_warnings:
                 self.report.warnings.append(warning)
             if not retry_df.empty:
-                df = pd.concat([df, retry_df], ignore_index=True) if not df.empty else retry_df
+                combined = pd.concat([df, retry_df], ignore_index=True) if not df.empty else retry_df
+                # the failed site may return partial results AND an error: the retry
+                # then re-fetches the same jobs. Dedupe on id so fetched counts and
+                # the run record do not double-count them.
+                if "id" in combined.columns:
+                    combined = combined.drop_duplicates(subset=["id"], keep="first")
+                df = combined
         return df
 
     def _map_row(self, row: Any) -> Posting | None:
@@ -128,7 +134,8 @@ class JobSpySource:
             amount_min = _clean(getattr(row, "min_amount", None))
             amount_max = _clean(getattr(row, "max_amount", None))
             interval = str(_clean(getattr(row, "interval", None)) or "")
-            mult = {"yearly": 1, "monthly": 12, "hourly": 2080}.get(interval)
+            # factors match jobspy's own annual_factor (jobspy/model.py)
+            mult = {"yearly": 1, "monthly": 12, "hourly": 2080, "daily": 260, "weekly": 52}.get(interval)
             if mult:
                 salary_min = int(amount_min * mult) if amount_min is not None else None
                 salary_max = int(amount_max * mult) if amount_max is not None else None

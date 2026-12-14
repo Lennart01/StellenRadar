@@ -72,8 +72,10 @@ def _job_rows(conn: sqlite3.Connection, filters: dict) -> tuple[list[sqlite3.Row
     if not filters["show_ghost"]:
         where.append("j.ghost_score < 50")
     if filters["q"]:
-        where.append("(j.title || ' ' || j.company) LIKE ?")
-        params.append(f"%{filters['q']}%")
+        # escape LIKE wildcards so a query of "%" or "_" matches literally
+        escaped = filters["q"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(j.title || ' ' || j.company) LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped}%")
     if filters["min_score"] is not None:
         where.append("COALESCE(j.final_score, j.keyword_score, 0) >= ?")
         params.append(filters["min_score"])
@@ -203,9 +205,17 @@ def create_app() -> FastAPI:
     cli._ensure_data_dir(settings)
     cfg = util.load_cfg(settings)
 
+    def _safe_profile() -> Profile | None:
+        """load_profile without crashing the route on a hand-edited invalid profile.yaml."""
+        try:
+            return util.load_profile(settings)
+        except Exception:
+            log.warning("profile.yaml is invalid; treating it as missing", exc_info=True)
+            return None
+
     def _scheduled_run() -> None:
         try:
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             run_once(settings, util.load_cfg(settings), profile, use_llm=True)
         except (RunInProgress, ProfileMissing) as exc:
             log.warning("scheduled run skipped: %s", exc)
@@ -232,7 +242,8 @@ def create_app() -> FastAPI:
             log.warning("marked %d orphaned run(s) as failed", orphaned)
             # A crashed run may have committed postings without ever scoring them:
             # repair them now so they are neither visible unblocked nor unscored.
-            profile = util.load_profile(settings)
+            # An invalid hand-edited profile.yaml must not crash server startup.
+            profile = _safe_profile()
             if profile is not None:
                 conn = get_conn()
                 try:
@@ -272,14 +283,17 @@ def create_app() -> FastAPI:
         if not _llm_configured(settings):
             return 0
         try:
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             if profile is None:
                 return 0
             from ..llm.assess import max_limit, pending_candidates
 
+            limit = max_limit(0, cfg)
+            if limit == 0:  # batch_max_jobs: 0 disables the batch
+                return 0
             conn = get_conn()
             try:
-                return len(pending_candidates(conn, profile, util.read_cv_text(settings), cfg, max_limit(0, cfg) or 0))
+                return len(pending_candidates(conn, profile, util.read_cv_text(settings), cfg, limit))
             finally:
                 conn.close()
         except Exception:
@@ -340,13 +354,13 @@ def create_app() -> FastAPI:
             job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if job is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
             postings = conn.execute(
                 "SELECT * FROM postings WHERE job_id = ? ORDER BY id", (job_id,)
             ).fetchall()
             application = conn.execute("SELECT * FROM applications WHERE job_id = ?", (job_id,)).fetchone()
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             cv_text = util.read_cv_text(settings)
             assessment, assessment_error = _assessment_for(conn, job_id, profile, cv_text)
         finally:
@@ -409,13 +423,13 @@ def create_app() -> FastAPI:
     def set_stage(request: Request, job_id: int, stage: str = Form(...)):
         if stage not in STAGES:
             return templates.TemplateResponse(
-                request, "partials/llm_not_configured.html", base_ctx(request, message="Invalid stage"), status_code=400
+                request, "partials/error.html", base_ctx(request, message="Invalid stage"), status_code=400
             )
         conn = get_conn()
         try:
             if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
             _set_stage(conn, job_id, stage, util.utcnow())
         finally:
@@ -443,14 +457,14 @@ def create_app() -> FastAPI:
     def assess_job(request: Request, job_id: int):
         if not _llm_configured(settings):
             return templates.TemplateResponse(
-                request, "partials/llm_not_configured.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
+                request, "partials/error.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
             )
         from ..llm.assess import assess_one
         from ..llm.client import LLMClient
 
         conn = get_conn()
         try:
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             if profile is None:
                 return templates.TemplateResponse(
                     request, "partials/assess_result.html", base_ctx(request, success=False, score=None, message="no profile")
@@ -458,7 +472,7 @@ def create_app() -> FastAPI:
             job = conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if job is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
             cv_text = util.read_cv_text(settings)
             client = LLMClient(settings, cfg)
@@ -486,20 +500,24 @@ def create_app() -> FastAPI:
         """Start a batch LLM assessment of all unrated candidates in the background."""
         if not _llm_configured(settings):
             return templates.TemplateResponse(
-                request, "partials/llm_not_configured.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
+                request, "partials/error.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
             )
         from ..llm.assess import max_limit, pending_candidates
         from ..llm.client import LLMClient
 
         conn = get_conn()
         try:
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             if profile is None:
                 return templates.TemplateResponse(
                     request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="no profile")
                 )
             cv_text = util.read_cv_text(settings)
-            limit = max_limit(0, cfg) or 0
+            limit = max_limit(0, cfg)
+            if limit == 0:  # batch_max_jobs: 0 disables the batch
+                return templates.TemplateResponse(
+                    request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="batch assessment disabled (llm.batch_max_jobs: 0)")
+                )
             total = len(pending_candidates(conn, profile, cv_text, cfg, limit))
             client = LLMClient(settings, cfg)
         finally:
@@ -524,7 +542,7 @@ def create_app() -> FastAPI:
                         _batch["done"] += 1
                         _batch["ok" if ok else "errors"] += 1
 
-                assess_all(conn, client, profile, cv_text, cfg, limit=limit or 0, on_done=_on_done)
+                assess_all(conn, client, profile, cv_text, cfg, limit=limit, on_done=_on_done)
             except Exception as exc:
                 log.exception("batch assess failed")
                 with _batch_lock:
@@ -548,7 +566,8 @@ def create_app() -> FastAPI:
             ok = _batch["ok"]
             errors = _batch["errors"]
             error = _batch["error"]
-        pct = int(100 * done / total) if total else (100 if not running else 0)
+        # a concurrent run can add candidates after `total` was computed: clamp the display
+        pct = int(100 * min(done, total) / total) if total else (100 if not running else 0)
         return templates.TemplateResponse(
             request,
             "partials/batch_assess_progress.html",
@@ -561,7 +580,7 @@ def create_app() -> FastAPI:
         try:
             if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
             now = util.utcnow()
             existing = conn.execute("SELECT job_id FROM applications WHERE job_id = ?", (job_id,)).fetchone()
@@ -585,7 +604,7 @@ def create_app() -> FastAPI:
     def cover_letter(request: Request, job_id: int):
         if not _llm_configured(settings):
             return templates.TemplateResponse(
-                request, "partials/llm_not_configured.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
+                request, "partials/error.html", base_ctx(request, message="LLM not configured (set LLM_BASE_URL, LLM_MODEL)")
             )
         from ..llm.assess import Assessment
         from ..llm.client import LLMClient
@@ -596,12 +615,12 @@ def create_app() -> FastAPI:
             job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if job is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
-            profile = util.load_profile(settings)
+            profile = _safe_profile()
             if profile is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="profile.yaml missing")
+                    request, "partials/error.html", base_ctx(request, message="profile.yaml missing")
                 )
             cv_text = util.read_cv_text(settings)
             assessment_data, _err = _assessment_for(conn, job_id, profile, cv_text)
@@ -613,7 +632,7 @@ def create_app() -> FastAPI:
                 log.exception("cover letter generation failed for job %s", job_id)
                 return templates.TemplateResponse(
                     request,
-                    "partials/llm_not_configured.html",
+                    "partials/error.html",
                     base_ctx(request, message=f"cover letter failed: {exc!r}"),
                 )
             existing = conn.execute("SELECT cover_letter FROM applications WHERE job_id = ?", (job_id,)).fetchone()
@@ -637,7 +656,7 @@ def create_app() -> FastAPI:
         try:
             if conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone() is None:
                 return templates.TemplateResponse(
-                    request, "partials/llm_not_configured.html", base_ctx(request, message="Job not found"), status_code=404
+                    request, "partials/error.html", base_ctx(request, message="Job not found"), status_code=404
                 )
             persist_cover_letter(conn, job_id, cover_letter)
             conn.commit()
@@ -817,7 +836,9 @@ def create_app() -> FastAPI:
                 return templates.TemplateResponse(
                     request, "profile.html", base_ctx(request, profile_text="", message="CV too large (max 10 MB)", **form_ctx)
                 )
-        dest = settings.data_dir / f"cv{suffix}"
+        # write to a temp name: a .md upload must never touch the live cv.md before
+        # the draft succeeded (the old code overwrote it, then deleted it on failure)
+        dest = settings.data_dir / f"cv_upload{suffix}"
         dest.write_bytes(bytes(payload))
         try:
             cv_text = extract_cv_text(dest)
@@ -837,6 +858,9 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(
                 request, "profile.html", base_ctx(request, profile_text="", message=f"draft failed: {exc!r}", **form_ctx)
             )
+        # success: promote the uploaded file to cv{suffix} (replaces the old upload)
+        final = settings.data_dir / f"cv{suffix}"
+        dest.replace(final)
         return templates.TemplateResponse(
             request, "profile.html", base_ctx(request, profile_text="", message="", draft_text=draft_yaml, **form_ctx)
         )
