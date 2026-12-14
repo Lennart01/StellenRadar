@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/_macros.html" import score_badge %}
 {% block title %}Board — StellenRadar{% endblock %}
-{% block main_class %}-fluid{% endblock %}
+{% block main_class %}container-fluid{% endblock %}
 {% block content %}
 <h1>Application Board</h1>
 <div class="board" id="board">
@@ -27,7 +27,7 @@
         </form>
       </article>
     {% else %}
-      <p class="board-empty">No jobs</p>
+      <p class="board-empty">Nothing {{ stage }} yet{% if stage == "interested" %} — mark jobs from the <a href="/">Jobs</a> list{% endif %}</p>
     {% endfor %}
     </div>
   </section>

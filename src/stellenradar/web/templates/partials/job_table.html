@@ -1,9 +1,9 @@
 {% from "partials/_macros.html" import score_badge %}
-<table id="job-table-inner" role="grid">
+<table id="job-table-inner">
   <thead>
     <tr>
-      <th>Score</th><th>Title</th><th>Company</th><th>City</th><th>Sources</th>
-      <th>Open</th><th>↻</th><th>Ghost</th><th>Stage</th>
+      <th scope="col">Score</th><th scope="col">Title</th><th scope="col">Company</th><th scope="col">City</th><th scope="col">Sources</th>
+      <th scope="col">Open</th><th scope="col" title="Reposts">↻</th><th scope="col">Ghost</th><th scope="col">Stage</th>
     </tr>
   </thead>
   <tbody>
@@ -20,7 +20,13 @@
       <td>{% if row.stage %}<span class="stage-pill {{ row.stage }}">{{ row.stage }}</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="9">No jobs match the filters.</td></tr>
+    <tr><td colspan="9">
+      {% if has_filters %}
+        No jobs match the filters. <a href="/">Clear filters</a>
+      {% else %}
+        No jobs yet. Run a fetch to populate the tracker.
+      {% endif %}
+    </td></tr>
   {% endfor %}
   </tbody>
 </table>

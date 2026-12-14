@@ -7,7 +7,12 @@
           {% if not llm_configured or batch_total == 0 %}disabled{% endif %}>
     Assess all unrated{% if batch_total %} ({{ batch_total }}){% endif %}
   </button>
-  <div id="batch-result"></div>
+  {% if not llm_configured %}
+  <p class="meta">LLM not configured (set LLM_BASE_URL, LLM_MODEL)</p>
+  {% elif batch_total == 0 %}
+  <p class="meta">No jobs are waiting for assessment.</p>
+  {% endif %}
+  <div id="batch-result" role="status" aria-live="polite"></div>
 </div>
 <form class="filter-bar"
       hx-get="/jobs" hx-target="#job-table"

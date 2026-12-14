@@ -311,6 +311,15 @@ def create_app() -> FastAPI:
             ]
         finally:
             conn.close()
+        has_filters = bool(
+            filters["q"]
+            or filters["min_score"] is not None
+            or filters["source"]
+            or filters["status"] != "active"
+            or not filters["show_ghost"]
+            or filters["show_blocked"]
+            or filters["show_hidden"]
+        )
         return {
             "rows": rows,
             "total_pages": total_pages,
@@ -318,6 +327,7 @@ def create_app() -> FastAPI:
             "all_sources": all_sources,
             "page": filters["page"],
             "batch_total": _pending_count(settings),
+            "has_filters": has_filters,
         }
 
     @app.get("/", response_class=HTMLResponse)
@@ -338,10 +348,26 @@ def create_app() -> FastAPI:
                 rows, total_pages = _job_rows(conn, filters)
             finally:
                 conn.close()
+            has_filters = bool(
+                filters["q"]
+                or filters["min_score"] is not None
+                or filters["source"]
+                or filters["status"] != "active"
+                or not filters["show_ghost"]
+                or filters["show_blocked"]
+                or filters["show_hidden"]
+            )
             return templates.TemplateResponse(
                 request,
                 "partials/job_table.html",
-                base_ctx(request, rows=rows, total_pages=total_pages, filters=filters, page=filters["page"]),
+                base_ctx(
+                    request,
+                    rows=rows,
+                    total_pages=total_pages,
+                    filters=filters,
+                    page=filters["page"],
+                    has_filters=has_filters,
+                ),
             )
         return templates.TemplateResponse(
             request, "index.html", base_ctx(request, **_index_context(request))
@@ -695,6 +721,7 @@ def create_app() -> FastAPI:
         conn = get_conn()
         try:
             rows = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 50").fetchall()
+            run_active = any(r["status"] == "running" for r in rows)
         finally:
             conn.close()
         runs = []
@@ -727,7 +754,16 @@ def create_app() -> FastAPI:
                     "duration_s": duration,
                 }
             )
-        return templates.TemplateResponse(request, "runs.html", base_ctx(request, runs=runs))
+        # HTMX polling requests get the bare table partial; full navigations get the page.
+        if request.headers.get("HX-Request") == "true":
+            return templates.TemplateResponse(
+                request,
+                "partials/runs_table.html",
+                base_ctx(request, runs=runs, run_active=run_active),
+            )
+        return templates.TemplateResponse(
+            request, "runs.html", base_ctx(request, runs=runs, run_active=run_active)
+        )
 
     @app.post("/runs", response_class=HTMLResponse)
     def trigger_run(request: Request):

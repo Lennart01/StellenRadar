@@ -13,7 +13,9 @@
 <h2>Generate from CV</h2>
 <p class="meta">Upload a CV (.pdf, .md, .txt); the LLM drafts a profile below. Nothing is saved until you submit it above.</p>
 <form method="post" action="/profile/cv" enctype="multipart/form-data">
-  <input type="file" name="cv" accept=".pdf,.md,.txt">
+  <label>CV file
+    <input type="file" name="cv" accept=".pdf,.md,.txt">
+  </label>
   <label>Search city
     <input type="text" name="wo" placeholder="e.g. Berlin" value="{{ last_wo or '' }}">
   </label>

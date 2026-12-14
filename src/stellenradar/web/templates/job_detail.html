@@ -19,6 +19,7 @@
   {% endif %}
   {% if job.ghost_score >= 50 %}
     <span class="ghost-badge" title="{{ ghost_reasons_text }}">ghost {{ job.ghost_score }}</span>
+    {% if ghost_reasons_text %}<p class="meta">Ghost reasons: {{ ghost_reasons_text }}</p>{% endif %}
   {% endif %}
   {% for r in blocked_reasons %}<span class="source-chip">blocked: {{ r }}</span>{% endfor %}
   {% if job.hidden %}<span class="source-chip">hidden</span>{% endif %}
@@ -101,8 +102,11 @@
         {% if not llm_configured %}disabled{% endif %}>
   Re-assess with LLM
 </button>
+{% if not llm_configured %}
+<p class="meta">LLM not configured (set LLM_BASE_URL, LLM_MODEL)</p>
+{% endif %}
 <span id="assess-indicator" class="htmx-indicator">assessing…</span>
-<div id="assess-result"></div>
+<div id="assess-result" role="status" aria-live="polite"></div>
 
 <h3>Anschreiben</h3>
 {% if llm_configured %}
@@ -113,7 +117,7 @@
 {% else %}
 <p class="meta">LLM not configured (set LLM_BASE_URL, LLM_MODEL)</p>
 {% endif %}
-<div id="cover-letter-box">
+<div id="cover-letter-box" role="status" aria-live="polite">
   {% if application and application.cover_letter %}
   <form hx-post="/jobs/{{ job.id }}/cover-letter/save" hx-target="#cover-saved" hx-swap="innerHTML">
     <textarea name="cover_letter" rows="12">{{ application.cover_letter }}</textarea>
