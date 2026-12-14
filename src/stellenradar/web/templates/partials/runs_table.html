@@ -1,0 +1,20 @@
+<table id="runs-table" {% if run_active %}hx-get="/runs" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <thead>
+    <tr><th scope="col">#</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Status</th><th scope="col">Stats</th><th scope="col">Errors</th><th scope="col">Warnings</th></tr>
+  </thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td>{{ run.id }}</td>
+      <td>{{ run.started_at }}</td>
+      <td>{{ run.finished_at or '—' }}{% if run.duration_s %} ({{ run.duration_s }}s){% endif %}</td>
+      <td>{{ run.status }}</td>
+      <td class="meta">{{ run.stats_text }}</td>
+      <td class="meta">{{ run.errors_text }}</td>
+      <td class="meta">{{ run.warnings_text }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7">No runs yet. Use “Run now” above to fetch and score jobs.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>

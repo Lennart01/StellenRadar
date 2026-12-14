@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T00:00:00Z",
+  "title": "Design System: StellenRadar",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Signal Blue",
+        "canonical": "#0172ad"
+      },
+      "secondary": {
+        "role": "secondary",
+        "displayName": "Slate",
+        "canonical": "#525f7a"
+      },
+      "page-bg": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#ffffff"
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#373c44"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#646b79"
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "rgb(231, 234, 239.5)"
+      },
+      "surface-section": {
+        "role": "neutral",
+        "displayName": "Section Fill",
+        "canonical": "rgb(251, 251.5, 252.25)"
+      },
+      "score-high": {
+        "role": "status",
+        "displayName": "Fit Green",
+        "canonical": "#1e8449"
+      },
+      "score-mid": {
+        "role": "status",
+        "displayName": "Fit Amber",
+        "canonical": "#f1c40f"
+      },
+      "score-low": {
+        "role": "status",
+        "displayName": "Fit Red",
+        "canonical": "#c0392b"
+      },
+      "ghost": {
+        "role": "status",
+        "displayName": "Ghost Orange",
+        "canonical": "#a5560a"
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Body",
+        "purpose": "System stack; hierarchy via size/weight only."
+      },
+      "label": {
+        "displayName": "Meta / Label",
+        "purpose": "Filter labels, card meta, timestamps."
+      },
+      "chip": {
+        "displayName": "Chip / Badge",
+        "purpose": "Status chips and badges, 0.75-0.85em."
+      }
+    },
+    "breakpoints": [
+      {
+        "name": "board",
+        "value": "6-column grid over minmax(0, 1fr); below 84rem minmax(12rem, 1fr) + horizontal scroll"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action (Save, Run now). Signal Blue fill.",
+      "html": "<button class=\"ds-btn-primary\">Save profile</button>",
+      "css": ".ds-btn-primary { background: #0172ad; color: #fff; border: 1px solid #0172ad; border-radius: 0.25rem; padding: calc(0.75rem - 0.0625rem) calc(1rem - 0.0625rem); font-size: 1rem; font-weight: 700; cursor: pointer; } .ds-btn-primary:hover { background: #016698; border-color: #016698; } .ds-btn-primary:focus-visible { outline: 2px solid rgba(1, 170, 255, 0.375); outline-offset: 2px; } .ds-btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Secondary action; transparent with hairline border.",
+      "html": "<button class=\"ds-btn-outline\">Run now</button>",
+      "css": ".ds-btn-outline { background: transparent; color: #0172ad; border: 1px solid #0172ad; border-radius: 0.25rem; padding: calc(0.75rem - 0.0625rem) calc(1rem - 0.0625rem); font-size: 1rem; font-weight: 700; cursor: pointer; } .ds-btn-outline:hover { background: rgba(1, 114, 173, 0.08); }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Standard text/number field with hairline border and blue focus ring.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"title or company\">",
+      "css": ".ds-input { background: #fff; color: #373c44; border: 1px solid #cfd5e2; border-radius: 0.25rem; padding: 0.75rem 1rem; font-size: 1rem; width: 100%; } .ds-input:focus { outline: none; border-color: #0172ad; box-shadow: 0 0 0 0.0625rem #0172ad; }"
+    },
+    {
+      "name": "Source Chip",
+      "kind": "chip",
+      "refersTo": "chip-source",
+      "description": "Which portal a posting came from; outlined, muted.",
+      "html": "<span class=\"ds-chip-source\">greenhouse</span>",
+      "css": ".ds-chip-source { display: inline-block; padding: 0.05em 0.4em; margin-right: 0.25em; border-radius: 0.4em; font-size: 0.75rem; border: 1px solid rgb(231, 234, 239.5); color: #646b79; }"
+    },
+    {
+      "name": "Ghost Badge",
+      "kind": "chip",
+      "refersTo": "chip-ghost",
+      "description": "Listing suspected dead or churned; solid orange, help cursor.",
+      "html": "<span class=\"ds-chip-ghost\" title=\"gone after 7 days; reposted 2x\">ghost 68</span>",
+      "css": ".ds-chip-ghost { display: inline-block; padding: 0.1em 0.45em; border-radius: 0.5em; font-size: 0.8rem; background: #a5560a; color: #fff; cursor: help; }"
+    },
+    {
+      "name": "Score Badge",
+      "kind": "chip",
+      "refersTo": "badge-score-hi",
+      "description": "Fit score band: green >=75, amber 50-74, red <50, dashed outline when unrated.",
+      "html": "<span class=\"ds-badge-score\">82</span> <span class=\"ds-badge-score ds-unrated\">unrated</span>",
+      "css": ".ds-badge-score { display: inline-block; min-width: 3.2em; padding: 0.15em 0.5em; border-radius: 0.5em; text-align: center; font-weight: 700; font-size: 0.85rem; background: #1e8449; color: #fff; } .ds-badge-score.ds-mid { background: #f1c40f; color: #111; } .ds-badge-score.ds-lo { background: #c0392b; } .ds-badge-score.ds-unrated { background: transparent; border: 1px dashed #646b79; color: #646b79; font-weight: 400; }"
+    },
+    {
+      "name": "Board Card",
+      "kind": "card",
+      "refersTo": "card-board",
+      "description": "Kanban card with 3px stage-colored left border.",
+      "html": "<article class=\"ds-board-card\"><a class=\"ds-card-title\" href=\"#\">Senior Python Engineer</a><div class=\"ds-card-meta\">Acme GmbH · Stuttgart</div></article>",
+      "css": ".ds-board-card { margin: 0; padding: 0.7rem 0.75rem; background: #fff; border: 1px solid rgb(231, 234, 239.5); border-left: 3px solid #2874a6; border-radius: 0.25rem; font-size: 0.85rem; display: flex; flex-direction: column; gap: 0.4rem; box-shadow: none; } .ds-card-title { font-weight: 600; font-size: 0.95rem; line-height: 1.3; color: #2d3138; text-decoration: none; } .ds-card-title:hover { text-decoration: underline; } .ds-card-meta { color: #646b79; font-size: 0.8rem; }"
+    },
+    {
+      "name": "Top Nav",
+      "kind": "nav",
+      "refersTo": null,
+      "description": "Brand wordmark left, page links right.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-brand\" href=\"/\">StellenRadar</a><a href=\"/\">Jobs</a><a href=\"/board\">Board</a><a href=\"/runs\">Runs</a><a href=\"/profile\">Profile</a></nav>",
+      "css": ".ds-nav { display: flex; align-items: center; gap: 1rem; padding: 1rem 0; font-size: 1rem; } .ds-nav-brand { font-weight: 700; color: #2d3138; text-decoration: none; margin-right: auto; } .ds-nav a { color: #0172ad; text-decoration: none; } .ds-nav a:hover { color: #016698; text-decoration: underline; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Instrument Panel",
+    "overview": "The UI is an operator's cockpit for a job hunt: a calm, precise instrument panel where data comes first and status colors are earned, rare, and always meaningful. Nothing is decorated for its own sake; every colored element on screen carries state — a fit score, a ghost suspicion, a pipeline stage, a source. The surrounding surface stays neutral so the status layer reads instantly.\n\nDensity is comfortable, not cramped: Pico's default rhythm with compact filter rows and a dense job table. The aesthetic is the honest engineering tool — system fonts, thin borders, flat fills, no shadows, no gradients. Dark mode is inherited from Pico's automatic scheme handling and must keep working without extra effort.",
+    "keyCharacteristics": [
+      "Flat, tonal surfaces; depth conveyed by 1px borders and sectioning backgrounds, never shadows.",
+      "Status colors are the only saturated color on screen; primary blue is reserved for actions and links.",
+      "System font stack; hierarchy comes from size and weight, not from typography choices.",
+      "Every badge, chip, and pill has a fixed semantic: score, ghost, source, stage, blocked, hidden."
+    ],
+    "rules": [
+      {
+        "name": "The Status-Color Rule",
+        "body": "Saturated color appears only as state: scores, ghosts, stages. Navigation, buttons, and structure stay blue or neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dark-Scheme Rule",
+        "body": "Dark mode is Pico's automatic prefers-color-scheme handling; new components must inherit --pico-* tokens, never hardcode light-only values.",
+        "section": "colors"
+      },
+      {
+        "name": "The One-Stack Rule",
+        "body": "No new font families are introduced; hierarchy is size, weight, and color, never typeface.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "New surfaces get borders and background tint, not shadows.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do reuse Pico --pico-* tokens for any new surface so dark mode keeps working.",
+      "Do give every new colored element a fixed semantic (state), and every state a fixed color from the status palette.",
+      "Do keep borders 1px hairline and radii in the 0.25rem / 0.4–0.5em system.",
+      "Do keep the job table and filter rows compact; the board is the airy surface."
+    ],
+    "donts": [
+      "Don't introduce shadows, gradients, or new font families.",
+      "Don't use saturated color for decoration, emphasis, or branding — only for state.",
+      "Don't hardcode light-only colors; inherit --pico-* so prefers-color-scheme: dark works.",
+      "Don't add a second badge vocabulary for scores, ghosts, stages, or sources."
+    ]
+  }
+}
