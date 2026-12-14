@@ -19,10 +19,6 @@ services:
       LOG_LEVEL: info
     ports:
       - "127.0.0.1:8191:8191"
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 40s
     restart: unless-stopped
 
   # Reverse proxy in front of the web UI: listens on 8000, proxies everything
