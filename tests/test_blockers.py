@@ -78,6 +78,24 @@ def test_zeitarbeit_description():
     assert "zeitarbeit" in reasons
 
 
+def test_personaldienstleister_provider_form_blocks():
+    # the provider stem (Personaldienstleister) is the term staffing ads use for
+    # themselves; blocking only the service stem (…leistung/en) let them through
+    profile = Profile(block_zeitarbeit=True)
+    desc = "Unser Auftraggeber ist ein bekannter Personaldienstleister in der Region."
+    reasons = pre_blockers(_job(description=desc), profile)
+    assert "zeitarbeit" in reasons
+
+
+def test_personaldienstleister_genitive_and_compound_block():
+    profile = Profile(block_zeitarbeit=True)
+    for desc in (
+        "Tätigkeit für einen Personaldienstleisters",
+        "Partner eines Personaldienstleistungsunternehmens",
+    ):
+        assert "zeitarbeit" in pre_blockers(_job(description=desc), profile), desc
+
+
 def test_excluded_title():
     profile = Profile(exclude_title_keywords=["werkstudent"])
     reasons = pre_blockers(_job(title_norm="werkstudent python"), profile)
@@ -130,6 +148,19 @@ def test_compound_leitung_is_lead_but_einleitung_is_not():
     assert "seniority:lead" in pre_blockers(_job(title_norm="teamleitung softwareentwicklung"), profile)
     assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="einleitung"), profile))
     assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="weiterleitung von mails"), profile))
+
+
+def test_compound_leiter_titles_are_lead():
+    # word-bounded \bleiter\b missed the common compounds; they must classify as lead
+    profile = Profile(seniority=["mid", "senior"])
+    for title in ("teamleiter", "projektleiter", "abteilungsleiter", "referatsleiter", "teamleiterin"):
+        assert "seniority:lead" in pre_blockers(_job(title_norm=title), profile), title
+
+
+def test_tourleiter_stays_out_of_the_lead_block():
+    # the reason \bleiter\b was bounded: "tourleiter" must not classify as lead
+    profile = Profile(seniority=["mid", "senior"])
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="tourleiter"), profile))
 
 
 def test_agency_match_is_whole_word_on_company():

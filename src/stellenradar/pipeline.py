@@ -14,7 +14,7 @@ from .config import AppConfig, Settings
 from .dedup import upsert_posting
 from .ghost import mark_gone, recount_reposts, update_ghosts
 from .matching.score import rescore
-from .profile import Profile
+from .profile import Profile, effective_searches
 from .sources import build_sources, make_http_client
 from .sources.arbeitsagentur import ArbeitsagenturSource
 from .sources.karriere_bw import KarriereBwSource
@@ -113,6 +113,18 @@ def run_once(
 
     if profile is None:
         message = "profile.yaml missing: create it via /profile or `stellenradar profile init`"
+        fail_run(conn, run_id, {"fatal": message})
+        conn.close()
+        raise ProfileMissing(message)
+
+    # A profile that yields no search (empty/typo'd target_titles or locations, or a
+    # key pydantic dropped as unknown) must not crawl nothing: every source would
+    # report "healthy" with zero results and mark_gone would age out the whole DB.
+    if not effective_searches(profile):
+        message = (
+            "profile yields no searches: set target_titles and locations "
+            "(a typo'd key is silently ignored by the profile parser)"
+        )
         fail_run(conn, run_id, {"fatal": message})
         conn.close()
         raise ProfileMissing(message)
@@ -218,8 +230,21 @@ def run_once(
             per_source[source.name] = entry
             # A truncated crawl proves nothing about postings it did not reach.
             if not errors.get(source.name) and not getattr(report, "truncated", False):
-                # JobSpy stores the site name ("indeed") as the posting source.
-                healthy.update(cfg.sources.jobspy.sites if source.name == "jobspy" else {source.name})
+                if report is not None and report.yielded == 0:
+                    # A source that ran without error but yielded nothing proves nothing
+                    # either: only a profile that yields no searches can reach the network
+                    # this way, and treating it as healthy would let mark_gone age out
+                    # the whole DB on one profile typo (C1).
+                    entry.setdefault("warnings", []).append(
+                        "0 postings yielded: source not treated as evidence of absence"
+                    )
+                    log.warning(
+                        "source %s yielded 0 postings; excluded from healthy (no mark_gone evidence)",
+                        source.name,
+                    )
+                else:
+                    # JobSpy stores the site name ("indeed") as the posting source.
+                    healthy.update(cfg.sources.jobspy.sites if source.name == "jobspy" else {source.name})
 
         for scraper in (s for s in sources if isinstance(s, LinkedInSource | StellenanzeigenSource | XingSource)):
             try:

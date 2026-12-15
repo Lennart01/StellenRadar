@@ -15,9 +15,10 @@ STAFFING_AGENCIES = (
     "start people",
 )
 
-# \w* suffixes: the common compounds (Zeitarbeitsvertrag, Personaldienstleistung/en) must match too.
+# both stems: the service (Personaldienstleistung/en) AND the provider (Personaldienstleister),
+# the term staffing ads actually use for themselves; \w* covers the compounds/inflections of both.
 _ZEITARBEIT_DESC = re.compile(
-    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|im auftrag unseres kunden|für unseren(?:e)?n? kunde[n]?\b|für unsere kunde[n]?\b)"
+    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|personaldienstleister\w*|im auftrag unseres kunden|für unsere(?:e)?n? kunde[n]?\b|für unsere kunde[n]?\b)"
 )
 
 # seniority classification, in this order; first match wins.
@@ -32,6 +33,10 @@ _SENIORITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("lead", re.compile(
             r"\blead\b|\bprincipal\b|\bstaff\b|\bhead of\b|\bleiter\b|\bleiter(in)?\b"
             r"|\b(?!(?:ein|ab|an|um|zu|weiter|rohr|strom|über|ueber|wasser|gas|fern|durch)leitung\b)\w*leitung\b"
+            # compounds: teamleiter, projektleiter, abteilungsleiter, … (word-bounded lead words
+            # missed them; "tourleiter" stays out via the lookahead). \w* covers the inflections
+            # (teamleiterin, teamleiterin(nen)); the lookahead anchors at the word end.
+            r"|\b(?!(?:tour|fern|sehe|berg|bach|tal|dorf|sturz)leiter\w*)\w*leiter\w*"
         )),
     ("senior", re.compile(r"\bsenior\b|\bseniorin\b|\bsr\b(?!\.)|\berfahr\w*\b")),
     ("junior", re.compile(r"\bjunior\b|\bjuniorin\b|\bjr\b|\beinsteiger\b|\bgraduate\b|\btrainee\b|\babsolvent(in)?\b")),

@@ -73,6 +73,83 @@ def test_unknown_source_filter_ends_the_run_partial(settings, cfg):
     assert "nope" in json.loads(row["errors_json"])["sources"]
 
 
+def test_profile_without_searches_fails_the_run_instead_of_crawling_nothing(settings, cfg):
+    # a typo'd/empty profile must not run: every source would report "healthy"
+    # with zero results and mark_gone would age out the whole DB
+    cfg.sources.arbeitsagentur.enabled = False  # no network, must not even be reached
+    empty = PROFILE.model_copy(update={"target_titles": []})
+    with pytest.raises(pipeline.ProfileMissing, match="no searches"):
+        pipeline.run_once(settings, cfg, empty, use_llm=False)
+    conn = util.get_conn(settings)
+    try:
+        row = conn.execute("SELECT status, errors_json FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    assert row["status"] == "failed"
+    assert "no searches" in json.loads(row["errors_json"])["fatal"]
+
+
+def test_zero_yield_source_is_not_evidence_of_absence(settings, cfg, monkeypatch):
+    # a source that ran without error but yielded 0 postings (only reachable with a
+    # no-search profile) must not be counted healthy: mark_gone may not ghost its
+    # old postings just because this run saw nothing
+    from stellenradar.sources import arbeitsagentur as ba_mod
+
+    monkeypatch.setattr(ba_mod.time, "sleep", lambda *_: None)
+    respx.get(ba.SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=json.loads((FIXTURES / "ba_search.json").read_text()))
+    )
+    # seed an old posting of arbeitsagentur directly (bypassing the no-search guard)
+    from stellenradar.dedup import upsert_posting
+    from stellenradar.models import Posting, SourceKind
+
+    conn = util.get_conn(settings)
+    try:
+        upsert_posting(
+            conn,
+            Posting(
+                source="arbeitsagentur",
+                source_kind=SourceKind.api,
+                source_id="OLD1",
+                url="https://example.com/old1",
+                title="Alter Posting",
+                company="Alt AG",
+                city="München",
+            ),
+            "2020-01-01T00:00:00+00:00",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    class _SilentBA:
+        name = "arbeitsagentur"
+        kind = ba_mod.SourceKind.api
+
+        def __init__(self):
+            self.report = ba_mod.SourceReport()
+
+        def fetch(self, profile):
+            return iter(())  # ran cleanly, yielded nothing
+
+        def enrich_descriptions(self, postings):
+            pass
+
+    # build_sources resolves the class at call time from the module attribute
+    monkeypatch.setattr(ba_mod, "ArbeitsagenturSource", lambda *a, **k: _SilentBA())
+    run_id = pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    conn = util.get_conn(settings)
+    try:
+        status = conn.execute("SELECT status FROM postings WHERE source_id = 'OLD1'").fetchone()[0]
+        row = _run_row(settings, run_id)
+        stats = json.loads(row["stats_json"])
+    finally:
+        conn.close()
+    assert status == "active"  # not ghosted: zero yield is not evidence of absence
+    assert row["status"] == "ok"  # the run itself stays ok; only the healthy set shrank
+    assert any("0 postings yielded" in w for w in stats["per_source"]["arbeitsagentur"]["warnings"])
+
+
 def test_second_run_while_one_is_active_is_refused(settings, cfg):
     cfg.sources.arbeitsagentur.enabled = False  # no network
     conn = util.get_conn(settings)

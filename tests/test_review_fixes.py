@@ -750,7 +750,13 @@ def test_run_stats_have_repost_events_key(tmp_path: Path, monkeypatch) -> None:
     cfg.sources.personio.enabled = False
     cfg.sources.karriere_bw.enabled = False
     profile = Profile(target_titles=["Dev"], locations=[{"wo": "Berlin"}])
-    run_id = pipeline.run_once(settings, cfg, profile, use_llm=False)
+    # no network: BA answers with an empty result set (the run stays ok; the
+    # zero-yield source is excluded from the healthy set, not errored)
+    with respx.mock:
+        respx.get(arbeitsagentur.SEARCH_URL).mock(
+            return_value=httpx.Response(200, json={"ergebnisliste": [], "maxErgebnisse": 0})
+        )
+        run_id = pipeline.run_once(settings, cfg, profile, use_llm=False)
     conn = util.get_conn(settings)
     try:
         stats = json.loads(conn.execute("SELECT stats_json FROM runs WHERE id = ?", (run_id,)).fetchone()[0])
