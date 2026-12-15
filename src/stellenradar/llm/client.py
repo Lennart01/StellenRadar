@@ -82,9 +82,7 @@ class LLMClient:
     _THINKING_OFF: ClassVar[frozenset[str]] = frozenset({"disabled", "off", "false", "no", "none"})
 
     def _thinking_kwargs(self) -> dict | None:
-        """chat_template_kwargs from thinking_level / enable_thinking, or None."""
-        if self._cfg.enable_thinking is not None:
-            return {"enable_thinking": self._cfg.enable_thinking}
+        """chat_template_kwargs from thinking_level, or None."""
         level = self._cfg.thinking_level
         if level is None:
             return None

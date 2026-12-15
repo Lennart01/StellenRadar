@@ -161,6 +161,58 @@ def test_second_run_while_one_is_active_is_refused(settings, cfg):
         pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
 
 
+@respx.mock
+def test_progress_registry_tracks_the_run_and_clears_afterwards(settings, cfg, monkeypatch):
+    """run_once publishes phase progress while it runs and clears it in finally."""
+    from stellenradar import progress as prog
+
+    monkeypatch.setattr(ba.time, "sleep", lambda *_: None)
+    respx.get(ba.SEARCH_URL).mock(
+        return_value=httpx.Response(200, json=json.loads((FIXTURES / "ba_search.json").read_text()))
+    )
+    respx.get(url__startswith=ba.DETAIL_URL).mock(return_value=httpx.Response(404))
+
+    seen: list[prog.RunProgress] = []
+
+    def spy_mark_gone(*args, **kwargs):
+        # mid-run: the registry must hold the active run with its phases
+        seen.append(prog.active())
+
+    monkeypatch.setattr(pipeline, "mark_gone", spy_mark_gone)
+    run_id = pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+
+    assert prog.active() is None  # cleared after the run
+    assert len(seen) == 1
+    run = seen[0]
+    assert run.run_id == run_id
+    fetch = run.steps["fetch"]
+    assert fetch.total == 1  # only arbeitsagentur is enabled in this fixture
+    assert [item["label"] for item in fetch.items] == ["arbeitsagentur"]
+    assert fetch.items[0]["state"] == prog.DONE
+    assert run.steps["assess"].state == prog.SKIPPED  # use_llm=False
+    assert run.steps["notify"].state == prog.SKIPPED  # no webhook
+    # the ghost pass has no denominator: it must never show a fake fraction
+    assert run.steps["ghost"].total is None
+    assert run.steps["descriptions"].total is None  # no scrapers enabled
+
+
+@respx.mock
+def test_progress_marks_a_failing_source_failed(settings, cfg, monkeypatch):
+    from stellenradar import progress as prog
+
+    monkeypatch.setattr(ba.time, "sleep", lambda *_: None)
+    respx.get(ba.SEARCH_URL).mock(side_effect=httpx.ConnectError("network down"))
+    seen: list[prog.RunProgress] = []
+    monkeypatch.setattr(pipeline, "mark_gone", lambda *a, **k: seen.append(prog.active()))
+    pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+
+    assert prog.active() is None
+    assert len(seen) == 1
+    item = seen[0].steps["fetch"].items[0]
+    assert item["state"] == prog.FAILED
+    assert "network down" in item["error"]
+
+
 def test_fatal_error_marks_the_run_failed_and_keeps_the_reason(settings, cfg, monkeypatch):
     def boom(*_a, **_k):
         raise KeyboardInterrupt

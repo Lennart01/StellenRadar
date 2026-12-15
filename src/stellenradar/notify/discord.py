@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -71,8 +72,17 @@ def _post_chunk(client: httpx.Client, webhook_url: str, embeds: list[dict]) -> b
     return False
 
 
-def notify_new(conn: sqlite3.Connection, webhook_url: str, cfg: AppConfig) -> int:
-    """Notify about new high-scoring jobs. Returns the number notified."""
+def notify_new(
+    conn: sqlite3.Connection,
+    webhook_url: str,
+    cfg: AppConfig,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> int:
+    """Notify about new high-scoring jobs. Returns the number notified.
+
+    `on_progress(done, total)` is invoked after each chunk posts, so a long
+    notification batch can report progress.
+    """
     rows = _select(conn, cfg)
     if not rows:
         return 0
@@ -88,6 +98,7 @@ def notify_new(conn: sqlite3.Connection, webhook_url: str, cfg: AppConfig) -> in
         summaries.append(summary)
 
     notified = 0
+    done = 0
     with httpx.Client(timeout=30) as client:
         for start in range(0, len(rows), CHUNK_SIZE):
             chunk = rows[start : start + CHUNK_SIZE]
@@ -108,6 +119,9 @@ def notify_new(conn: sqlite3.Connection, webhook_url: str, cfg: AppConfig) -> in
                 # commit per chunk: a later failure must not re-notify already-posted jobs
                 conn.commit()
                 notified += len(chunk)
+            done += len(chunk)
+            if on_progress is not None:
+                on_progress(min(done, len(rows)), len(rows))
     return notified
 
 

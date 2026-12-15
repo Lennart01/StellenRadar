@@ -11,7 +11,7 @@ from ..config import PersonioCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date
 from ..profile import Profile
-from .base import SourceReport, get_with_retry, is_germany
+from .base import AreaFilter, SourceReport, get_with_retry
 
 
 class PersonioSource:
@@ -25,6 +25,7 @@ class PersonioSource:
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
+        area = AreaFilter(profile, self.report, self.name, strict=True)
         for sub in self._cfg.companies:
             url = f"https://{sub}.jobs.personio.de/xml"
             try:
@@ -40,10 +41,11 @@ class PersonioSource:
                 posting = self._map_position(pos, sub)
                 if posting is None:
                     continue
-                if not is_germany(posting.location_raw, profile):
+                if not area.keep(posting):
                     continue
                 self.report.yielded += 1
                 yield posting
+        area.finish()
 
     @staticmethod
     def _text(el: DET.Element | None) -> str:

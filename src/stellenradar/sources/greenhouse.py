@@ -11,7 +11,7 @@ from ..config import GreenhouseCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date
 from ..profile import Profile
-from .base import SourceReport, get_with_retry, is_germany
+from .base import AreaFilter, SourceReport, get_with_retry
 
 API = "https://boards-api.greenhouse.io/v1/boards/{token}/jobs"
 
@@ -27,6 +27,7 @@ class GreenhouseSource:
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
+        area = AreaFilter(profile, self.report, self.name, strict=True)
         for token in self._cfg.boards:
             try:
                 resp = get_with_retry(self._client, API.format(token=token), params={"content": "true"})
@@ -41,10 +42,11 @@ class GreenhouseSource:
                 posting = self._map_job(job, token)
                 if posting is None:
                     continue
-                if not is_germany(posting.location_raw, profile):
+                if not area.keep(posting):
                     continue
                 self.report.yielded += 1
                 yield posting
+        area.finish()
 
     def _map_job(self, job: dict, token: str) -> Posting | None:
         job_id = job.get("id")

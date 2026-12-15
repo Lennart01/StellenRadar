@@ -12,7 +12,7 @@ import openai
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import AppConfig
-from ..matching.score import profile_hash, rescore
+from ..matching.score import LOCATIONS_RAW_SQL, profile_hash, rescore
 from ..models import MIN_DESCRIPTION_CHARS
 from ..profile import Profile
 from ..util import utcnow
@@ -38,7 +38,7 @@ class Assessment(BaseModel):
         default=None,
         description="Yearly gross salary in EUR; monthly amounts x12; null if not stated or only hourly",
     )
-    tech_stack: list[str] = Field(default_factory=list)
+    key_requirements: list[str] = Field(default_factory=list)
     german_level_required: LanguageRequired = "unknown"
     english_level_required: LanguageRequired = "unknown"
     is_staffing_agency: bool = False
@@ -49,12 +49,24 @@ class Assessment(BaseModel):
     summary: str = ""
 
 
+def _job_row(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
+    """The job with `locations_raw` (every posting's location) for the prompt."""
+    return conn.execute(f"SELECT j.*, {LOCATIONS_RAW_SQL} FROM jobs j WHERE j.id = ?", (job_id,)).fetchone()
+
+
 def _messages_for(job: sqlite3.Row, profile: Profile, cv_text: str) -> list[dict]:
     import yaml
 
     profile_text = yaml.safe_dump(profile.model_dump(mode="json"), allow_unicode=True, sort_keys=False)
+    remote = {1: "yes", 0: "no"}.get(job["remote"], "unknown")
     user = prompts.assess_user_prompt(
-        job["title"], job["company"], job["description"] or "", profile_text, cv_text
+        job["title"],
+        job["company"],
+        job["description"] or "",
+        profile_text,
+        cv_text,
+        job_location=job["locations_raw"] or job["city"] or "",
+        job_remote=remote,
     )
     return [
         {"role": "system", "content": prompts.ASSESS_SYSTEM},
@@ -117,7 +129,7 @@ def assess_one(
     Only the LLM call is thread-safe; DB reads/writes happen on the caller's
     connection (main thread).
     """
-    job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    job = _job_row(conn, job_id)
     if job is None:
         return False
     messages = _messages_for(job, profile, cv_text)
@@ -185,7 +197,7 @@ def _build_messages(conn: sqlite3.Connection, job_ids: list[int], profile: Profi
     messages: dict[int, list[dict]] = {}
     for job_id in job_ids:
         try:
-            job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            job = _job_row(conn, job_id)
             if job is not None:
                 messages[job_id] = _messages_for(job, profile, cv_text)
         except Exception:
@@ -240,16 +252,29 @@ def _assess_messages(
 
 
 def assess_pending(
-    conn: sqlite3.Connection, client: LLMClient, profile: Profile, cv_text: str, cfg: AppConfig
+    conn: sqlite3.Connection,
+    client: LLMClient,
+    profile: Profile,
+    cv_text: str,
+    cfg: AppConfig,
+    on_done: Callable[[int, bool], None] | None = None,
 ) -> int:
-    """Assess all unrated candidates (up to llm.max_jobs_per_run); returns the number of successes."""
+    """Assess all unrated candidates (up to llm.max_jobs_per_run); returns the number of successes.
+
+    `on_done(job_id, ok)` is invoked after each job is stored, so a long batch
+    can report progress.
+    """
     if cfg.llm.max_jobs_per_run == 0:
         return 0
     candidates = pending_candidates(conn, profile, cv_text, cfg, cfg.llm.max_jobs_per_run)
     if not candidates:
         return 0
     messages = _build_messages(conn, candidates, profile, cv_text)
-    ok = _assess_messages(client, conn, messages, profile, cv_text, cfg)
+    if on_done is not None:
+        for job_id in candidates:
+            if job_id not in messages:
+                on_done(job_id, False)  # no prompt could be built: still counts toward the total
+    ok = _assess_messages(client, conn, messages, profile, cv_text, cfg, on_done)
     rescore(conn, profile, cv_text, cfg)
     return ok
 
@@ -260,7 +285,7 @@ def assess_all(
     profile: Profile,
     cv_text: str,
     cfg: AppConfig,
-    limit: int | None = 0,
+    limit: int | None = None,
     on_done: Callable[[int, bool], None] | None = None,
 ) -> int:
     """Batch-assess every unrated candidate, ignoring llm.max_jobs_per_run.

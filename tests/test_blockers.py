@@ -7,21 +7,20 @@ from stellenradar.profile import Profile
 def _job(**overrides) -> sqlite3.Row:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute(
-        """CREATE TABLE jobs (title_norm TEXT, company TEXT, company_norm TEXT, description TEXT, salary_max INTEGER)"""
-    )
     row = {
         "title_norm": "python entwickler",
         "company": "Acme",
         "company_norm": "acme",
         "description": "",
         "salary_max": None,
+        "city": "",
+        "remote": None,
+        "locations_raw": None,
     }
     row.update(overrides)
-    conn.execute(
-        "INSERT INTO jobs (title_norm, company, company_norm, description, salary_max) VALUES (?, ?, ?, ?, ?)",
-        (row["title_norm"], row["company"], row["company_norm"], row["description"], row["salary_max"]),
-    )
+    cols = ", ".join(row)
+    conn.execute(f"CREATE TABLE jobs ({cols})")
+    conn.execute(f"INSERT INTO jobs ({cols}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
     return conn.execute("SELECT * FROM jobs").fetchone()
 
 
@@ -150,11 +149,70 @@ def test_compound_leitung_is_lead_but_einleitung_is_not():
     assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="weiterleitung von mails"), profile))
 
 
-def test_compound_leiter_titles_are_lead():
-    # word-bounded \bleiter\b missed the common compounds; they must classify as lead
+def test_managerial_leiter_compounds_are_lead():
     profile = Profile(seniority=["mid", "senior"])
-    for title in ("teamleiter", "projektleiter", "abteilungsleiter", "referatsleiter", "teamleiterin"):
+    for title in ("teamleiter", "abteilungsleiter", "referatsleiter", "teamleiterin", "amtsleiterin", "it leiter"):
         assert "seniority:lead" in pre_blockers(_job(title_norm=title), profile), title
+
+
+def test_profession_leiter_titles_and_staff_are_left_to_the_llm():
+    # Projekt-/Bau-/Filialleiter are ordinary job titles in their fields, and a US
+    # "Staff Accountant" is junior: none of them may be pre-blocked as lead
+    profile = Profile(seniority=["mid", "senior"])
+    for title in ("projektleiter bau", "bauleiter tiefbau", "filialleiter einzelhandel", "staff accountant"):
+        assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm=title), profile)), title
+
+
+def test_target_title_with_the_same_seniority_signal_is_not_blocked():
+    profile = Profile(seniority=["mid", "senior"], target_titles=["Teamleiter Logistik"])
+    assert not any(r.startswith("seniority:") for r in pre_blockers(_job(title_norm="teamleiter logistik"), profile))
+    # a plain target title does not exempt a student role containing it
+    profile = Profile(seniority=["mid", "senior"], target_titles=["Python Entwickler"])
+    reasons = pre_blockers(_job(title_norm="werkstudent python entwickler"), profile)
+    assert "seniority:student" in reasons
+
+
+def test_für_unsere_kunden_is_not_zeitarbeit():
+    # real sentences from employers (Deloitte, Hauraton, SoftwareOne) that were blocked
+    profile = Profile(block_zeitarbeit=True)
+    for desc in (
+        "Engineering, AI & Data technologieorientierte Dienstleistungen für unsere Kunden umsetzen?",
+        "Für unsere Kunden entwickeln und produzieren wir passgenaue Lösungen.",
+        "Wir erschließen den gesamten Mehrwert der Cloud-Technologien für unsere Kunden.",
+    ):
+        assert "zeitarbeit" not in pre_blockers(_job(description=desc), profile), desc
+    staffing = "Für unseren Kunden, ein mittelständisches Unternehmen, suchen wir eine Fachkraft."
+    assert "zeitarbeit" in pre_blockers(_job(description=staffing), profile)
+
+
+def test_general_staffing_agencies_are_blocked():
+    profile = Profile(block_zeitarbeit=True)
+    for company in ("DEKRA Arbeit GmbH", "Trenkwalder Personaldienste GmbH", "I.K. Hofmann GmbH"):
+        assert "zeitarbeit" in pre_blockers(_job(company=company, company_norm=company.lower()), profile), company
+
+
+def test_outside_area_blocks_by_radius_and_keeps_remote_and_unknown():
+    profile = Profile(locations=[{"wo": "Karlsruhe", "umkreis_km": 50}])
+    assert "outside_area" in pre_blockers(_job(city="Hamburg"), profile)
+    assert "outside_area" not in pre_blockers(_job(city="Ettlingen"), profile)
+    # every posting location counts: one inside is enough
+    assert "outside_area" not in pre_blockers(_job(city="Hamburg", locations_raw="Hamburg; Bruchsal"), profile)
+    assert "outside_area" not in pre_blockers(_job(city="Hamburg", remote=1), profile)
+    assert "outside_area" not in pre_blockers(_job(city="Hybrid"), profile)
+
+
+def test_remote_only_blocks_explicit_onsite_postings():
+    profile = Profile(remote="remote_only")
+    assert "not_remote" in pre_blockers(_job(remote=0), profile)
+    assert "not_remote" not in pre_blockers(_job(remote=None), profile)
+
+
+def test_must_have_applies_from_the_llm_description_minimum():
+    # 200..299 chars used to bypass the must_have guard and reach the LLM
+    profile = Profile(must_have=["kubernetes"])
+    desc = "Wir suchen Verstärkung im Team. " * 7  # ~220 chars
+    assert 200 <= len(desc) < 300
+    assert "missing:kubernetes" in pre_blockers(_job(description=desc), profile)
 
 
 def test_tourleiter_stays_out_of_the_lead_block():

@@ -4,8 +4,8 @@ General job portal that also runs the job markets of South German regional
 newspapers. Cloudflare-protected, so requests use curl_cffi with Chrome
 impersonation like the LinkedIn source. The site ignores `locationText` and
 `radius`; the location suggest endpoint that yields a `locationId` is behind a
-Cloudflare challenge, so results are filtered client-side against the profile
-locations plus `cfg.cities`.
+Cloudflare challenge, so results are filtered client-side with the profile's
+search area (geo.SearchArea: radius around each location, unknown places kept).
 
 Search cards carry no description. `enrich_pending` fetches the job ad from the
 iframe that the detail page embeds, rate-limited like LinkedIn.
@@ -25,9 +25,9 @@ from urllib.parse import urljoin
 from ..config import StellenanzeigenCfg
 from ..dedup import apply_description
 from ..models import Posting, SourceKind
-from ..normalize import html_to_md, norm_city, squeeze_blank_lines
-from ..profile import Profile, effective_searches
-from .base import SourceReport, pending_detail_rows
+from ..normalize import html_to_md, squeeze_blank_lines
+from ..profile import Profile, search_titles
+from .base import AreaFilter, SourceReport, pending_detail_rows
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response as SaResponse
@@ -99,10 +99,13 @@ class StellenanzeigenSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         self._blocked = False
-        wanted = {norm_city(loc.wo) for loc in profile.locations} | {norm_city(c) for c in self._cfg.cities}
-        wanted.discard("")
-        searches = effective_searches(profile, self._cfg.max_title_queries)
-        titles = list(dict.fromkeys(s.was for s in searches))
+        area = AreaFilter(profile, self.report, self.name)
+        try:
+            yield from self._crawl(search_titles(profile, self._cfg.max_titles), area)
+        finally:
+            area.finish()
+
+    def _crawl(self, titles: list[str], area: AreaFilter) -> Iterator[Posting]:
         seen_ids: set[str] = set()
         first_request = True
         for title in titles:
@@ -120,7 +123,7 @@ class StellenanzeigenSource:
                 new_cards = [c for c in cards if c.source_id not in seen_ids]
                 for card in new_cards:
                     seen_ids.add(card.source_id)
-                    if norm_city(card.city) not in wanted:
+                    if not area.keep(card):
                         continue
                     self.report.yielded += 1
                     yield card
@@ -154,6 +157,10 @@ class StellenanzeigenSource:
             if i:
                 time.sleep(random.uniform(*DETAIL_SLEEP))
             page = self._get(row["url"])
+            if self.report.progress_run_id is not None:
+                from .. import progress
+
+                progress.advance(self.report.progress_run_id, self.report.progress_step)
             if page is None:
                 continue  # blocked/network failure: not the posting's fault, retried next run
             ad_html: str | None = ""  # "" (missing page or no iframe) burns an attempt below

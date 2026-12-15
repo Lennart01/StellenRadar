@@ -77,7 +77,7 @@ New high-scoring jobs are posted to a Discord webhook. The app runs as a Docker 
   min_salary_eur: null           # yearly; blocks only when the salary is known
   remote: any                    # any | remote_only
   languages: {german: C1, english: C1}   # A1..C2 | native
-  locations:                     # each location x every target_title -> one BA query (scrapers: first `max_title_queries` titles)
+  locations:                     # search area (radius applies to every source); each location x every title -> one query (sources cap titles with `max_titles`)
     - {wo: Berlin, umkreis_km: 50}
   ```
   - `must_have` items are typed `list[str | list[str]]`.
@@ -217,7 +217,9 @@ New high-scoring jobs are posted to a Discord webhook. The app runs as a Docker 
 - **`sources/arbeitsagentur.py` (kind `api`).** All endpoints were verified live.
   - Search:
     - `GET https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs`, header `X-API-Key: jobboerse-jobsuche`
-    - Params: `was`, `wo`, `umkreis`, `angebotsart=1`, `veroeffentlichtseit`, `size=page_size`, `page`
+    - Params: `was`, `wo`, `umkreis`, `angebotsart`, `veroeffentlichtseit`, `size=page_size`, `page`
+    - `angebotsart`: 1 (Arbeit) always; also 4 (Ausbildung/duales Studium) and 34 (Praktikum/Trainee/Werkstudent) when `student` is in `profile.seniority`, one query each.
+    - Remote query (`remote: remote_only`): no `wo`/`umkreis`, `homeoffice=prozentual_100` (fully remote, Germany-wide; probed 2026-12-15, `arbeitszeit=ho` returns 0).
     - When `block_zeitarbeit` is set, also send `zeitarbeit=false` and `pav=false`. With these params, a Munich query dropped from 205 to 138 results.
     - Page from 1. Stop when the `ergebnisliste` key is missing or empty (pages past the end omit the key), when `page*size >= maxErgebnisse`, or at `max_pages`.
   - Item mapping:
@@ -272,12 +274,11 @@ New high-scoring jobs are posted to a Discord webhook. The app runs as a Docker 
     - `createdAt[:10]` → `posted_at`
     - `jobDescriptions/jobDescription/{name,value}` → `"## name\n" + html_to_md(value)`
     - `url = f"https://{sub}.jobs.personio.de/job/{id}"`; `apply_url = applyUrl`
-- **Germany filter for ATS sources.** ATS boards are global (N26 lists Madrid).
-  - Keep a posting only if `location_raw.casefold()` contains one of:
-    - `germany`, `deutschland`, or `remote`
-    - a name in `GERMAN_CITIES`
-    - a `norm_city(search.wo)` from the profile
-  - `GERMAN_CITIES` is a constant in `sources/base.py`: berlin, hamburg, münchen, munich, köln, cologne, frankfurt, stuttgart, düsseldorf, leipzig, dortmund, essen, bremen, dresden, hannover, nürnberg, nuremberg, karlsruhe, mannheim, bonn, münster, aachen, freiburg, heidelberg, potsdam, augsburg, wiesbaden, kiel, mainz, regensburg.
+- **Search area (one location rule for every source).** `geo.py` with the bundled GeoNames DE gazetteer (`defaults/geo_de.tsv.gz`, CC BY 4.0, built by `scripts/build_geo_de.py`; keys `norm_city(name)` and PLZ).
+  - `SearchArea.from_profile(profile).contains(location, remote)`: True when a resolved place lies within `umkreis_km` of a profile location (haversine) or the job is remote; False when all resolved places are outside or the location is abroad; None (unknown: unresolvable place, remote/Germany-wide words) otherwise. None never drops or blocks.
+  - Sources whose site ignores location (Greenhouse, Lever, Personio, karriere_bw, stellenanzeigen) drop `contains is False` postings at fetch time (`AreaFilter`, counted in a warning). Stored jobs get the `outside_area` blocker (Step 5); description enrichment skips them.
+  - A profile location missing from the gazetteer matches by exact `norm_city` and is reported as a run error under `profile`.
+  - `remote: remote_only` adds one Germany-wide remote query per title: BA `homeoffice=prozentual_100`, LinkedIn `location=Germany&f_WT=2`, jobspy `is_remote=True`, Xing `remoteOption=FULL_REMOTE.050e26`.
   - Store all titles. Relevance filtering happens in matching.
 
 ### Step 4: Pipeline and CLI `run`
@@ -298,24 +299,26 @@ New high-scoring jobs are posted to a Discord webhook. The app runs as a Docker 
 
 ### Step 5: Matching (hard blockers → BM25 → final score)
 - **`matching/blockers.py`: `pre_blockers(job, profile) -> list[str]`.** Each rule appends a reason string:
-  - `"zeitarbeit"`: only if `block_zeitarbeit`. Triggers when `company_norm` contains an entry of `STAFFING_AGENCIES`, or the description matches `(?i)\b(arbeitnehmerüberlassung|zeitarbeit|personaldienstleister|im auftrag unseres kunden|für unseren kunden)\b`.
-    - `STAFFING_AGENCIES` = `randstad, adecco, manpower, persona service, orizon, hays, gulp, amadeus fire, brunel, dis ag, tempton, arwa, piening, timepartner, academic work, experis, akkodis, modis, ferchau, bindan, jobactive, start people`.
+  - `"zeitarbeit"`: only if `block_zeitarbeit`. Triggers when the company contains an entry of `STAFFING_AGENCIES`, or the description matches `arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|personaldienstleister\w*|im auftrag unseres kunden|für unseren kunden`. The plural "für unsere Kunden" (for our customers) is NOT a signal: every service company uses it.
+    - `STAFFING_AGENCIES` covers IT and general agencies (randstad, adecco, manpower, hays, gulp, dekra arbeit, trenkwalder, i.k. hofmann, zag personal, gi group, tempo-team, …); `profile.exclude_companies` extends it.
+  - `"outside_area"`: the job's locations (every posting's `location_raw`, else `city`) are outside the search area (Step 3); a job with `remote = 1` never is.
+  - `"not_remote"`: `remote: remote_only` and the posting says `remote = 0`.
   - `"seniority:<cls>"`: classify `title_norm` in this order:
     - `student`: `werkstudent|praktikum|praktikant|\bintern\b|internship|ausbildung|azubi|duales studium|abschlussarbeit|thesis|bachelorand|masterand`
-    - `lead`: `\blead\b|principal|\bstaff\b|head of|leiter|leitung`
+    - `lead`: `\blead\b|principal|head of|\bleiter(in)?\b|\bleitung\b` and `-leiter`/`-leitung` compounds of managerial units only (team, abteilung, bereich, gruppe, referat, amt, fachbereich, sachgebiet, dienststelle, standort, niederlassung, geschäftsbereich, betrieb, pflegedienst, kita, schul). Projekt-/Bau-/Filialleiter and "staff" are ordinary titles in many fields: the LLM judges them.
     - `senior`: `senior|\bsr\b|erfahren`
     - `junior`: `junior|\bjr\b|einsteiger|graduate|trainee|absolvent`
     
     Rules:
     - If the match sits inside parentheses (e.g. `(senior)`), the class set is `{mid, cls}`. Otherwise it is `{cls}`.
     - No match means the title is unclassified, and the job is never blocked on seniority.
-    - Block if the class set does not intersect `profile.seniority`.
-  - `"missing:<item>"`: only when `len(description) >= 300`. For each `must_have` item (a string or a list of alternatives), fail if no alternative matches title + description.
+    - Block if the class set does not intersect `profile.seniority`, unless the title contains a target title with the same seniority signal (target "Teamleiter Logistik" → that lead role is wanted).
+  - `"missing:<item>"`: only when `len(description) >= MIN_DESCRIPTION_CHARS` (200, the LLM candidate gate). For each `must_have` item (a string or a list of alternatives), fail if no alternative matches title + description.
     - Match with `(?<![\w])` + `re.escape(term)` + `(?![\w])`, case-insensitive. This handles `c++`, `c#`, and `.net`.
   - `"excluded_title:<kw>"`: a term from `exclude_title_keywords` occurs in `title_norm`.
   - `"excluded_company"`: `norm_company(x) == company_norm` for any x in `exclude_companies`.
   - `"salary_below_min"`: `min_salary_eur` is set and `salary_max` is known and `< min_salary_eur`.
-  - No location blocker: searches are already scoped by `wo` and `umkreis`, and ATS boards by the Germany filter.
+  - Location is one rule for all sources (`outside_area` above): server-side `wo`/`umkreis` scoping is not trusted alone, and a profile location change takes effect on the next rescore.
 - **`matching/bm25.py`: `keyword_scores(jobs, profile) -> dict[job_id, float]`.**
   - Tokenizer: casefold, then split on `[^\wäöüß+#.]+`, then strip trailing `.`, then drop tokens of length 1 and stopwords in a built-in DE+EN list (~150 words, constant `STOPWORDS`).
   - Document = title tokens repeated 3× + description tokens.
@@ -363,7 +366,7 @@ New high-scoring jobs are posted to a Discord webhook. The app runs as a Docker 
     - `seniority: Literal["student","junior","mid","senior","lead","unknown"]`
     - `remote: Literal["onsite","hybrid","remote","unknown"]`, `remote_days_per_week: int | None`
     - `salary_min_eur: int | None`, `salary_max_eur: int | None`
-    - `tech_stack: list[str]`
+    - `key_requirements: list[str]` (skills, qualifications, certificates or tools; `ASSESS_PROMPT_VERSION = 2` also gives the prompt the job location and remote flag)
     - `german_level_required` and `english_level_required`: `Literal["none","A1","A2","B1","B2","C1","C2","native","unknown"]`
     - `is_staffing_agency: bool`
     - `contract: Literal["permanent","fixed_term","freelance","unknown"]`
@@ -541,7 +544,7 @@ Working directory is the repo root. Run `uv sync` first.
 ## Assumptions & contingencies
 - **No local embedding/reranker models** (user choice). Semantic rating is the LLM `fit_score`, and BM25 gates which jobs reach the LLM (`max_jobs_per_run`). If the on-prem model is fast enough, the user raises `llm.max_jobs_per_run`; no code change.
 - **Endpoint without `json_schema` support.** If `test-llm` fails with `response_format: json_schema` (an HTTP 400 mentioning response_format), the user sets `llm.response_format: json_object` or `none`. The parsing and retry path already handles free-form JSON.
-- **Qwen thinking models.** Think output is stripped. To save latency, set `llm.extra_body: {chat_template_kwargs: {enable_thinking: false}}`.
+- **Qwen thinking models.** Think output is stripped. To save latency, set `llm.thinking_level: off` (sent as `chat_template_kwargs: {enable_thinking: false}`).
 - **`pav=false` / `zeitarbeit=false` on v6.** Both were verified to reduce results. If BA starts rejecting either param (HTTP 400), drop that param. The `zeitarbeit` blocker still filters agencies afterwards.
 - **LinkedIn without `fetch_description`.** Descriptions are empty, so the `must_have` blocker skips them (the 300-char rule) and the LLM rates them on the title only. Set `jobspy.fetch_description: true` (slower, more 429s) if LinkedIn jobs get rated poorly.
 - **Discord, Docker, HTMX** are the user's choices. The UI has no auth and is bound to `127.0.0.1`. For remote access, use a reverse proxy with auth, outside this scope.

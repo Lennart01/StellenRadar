@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-ASSESS_PROMPT_VERSION = 1
+ASSESS_PROMPT_VERSION = 2
 
 JOB_DESC_MAX = 12_000
 CV_MAX = 8_000
@@ -17,7 +17,12 @@ Rubric for fit_score (0-100):
 - 40-69: partial match.
 - <40: poor match.
 
+Location counts: compare the job location and remote policy with the profile's locations \
+(umkreis_km is the acceptable radius) and its remote setting. A job the candidate cannot \
+reach and cannot do remotely is a poor match whatever the skills.
+
 Extract the structured fields faithfully from the posting. Use "unknown" when the posting does not say.
+key_requirements lists the main skills, qualifications, certificates or tools the posting requires.
 Salary fields are yearly gross EUR: multiply monthly amounts by 12; use null for hourly rates or when no salary is stated.
 """
 
@@ -40,7 +45,15 @@ def truncate(text: str, limit: int) -> str:
     return text[:limit] + "\n[... truncated ...]"
 
 
-def assess_user_prompt(job_title: str, job_company: str, job_description: str, profile_text: str, cv_text: str) -> str:
+def assess_user_prompt(
+    job_title: str,
+    job_company: str,
+    job_description: str,
+    profile_text: str,
+    cv_text: str,
+    job_location: str = "",
+    job_remote: str = "unknown",
+) -> str:
     return f"""## Candidate profile (YAML)
 {truncate(profile_text, 2000)}
 
@@ -50,6 +63,8 @@ def assess_user_prompt(job_title: str, job_company: str, job_description: str, p
 ## Job posting
 Title: {job_title}
 Company: {job_company}
+Location: {job_location or "unknown"}
+Remote: {job_remote}
 
 Description:
 {truncate(job_description, JOB_DESC_MAX)}
@@ -77,11 +92,53 @@ Description:
 Write the Anschreiben now."""
 
 
+SALARY_PROMPT_VERSION = 1
+
+SALARY_SYSTEM = """\
+You estimate the yearly gross salary in EUR for one job posting in Germany.
+Use, in this order of weight: a salary stated in the posting; the employer's kununu salary
+ranges for the role closest to the posting (match by role, not by exact title); the role,
+seniority, location and employer rating. If no kununu role fits, set kununu_role to null and
+estimate from the posting and German market rates for the role and region.
+low_eur <= estimate_eur <= high_eur. rationale: at most 3 sentences naming the evidence used.
+"""
+
+
+def salary_user_prompt(
+    job_title: str,
+    job_company: str,
+    job_location: str,
+    job_remote: str,
+    posted_salary: str,
+    seniority: str,
+    contract: str,
+    job_description: str,
+    kununu_block: str,
+) -> str:
+    return f"""## Job posting
+Title: {job_title}
+Company: {job_company}
+Location: {job_location or "unknown"}
+Remote: {job_remote}
+Seniority: {seniority}
+Contract: {contract}
+Salary stated in the posting: {posted_salary}
+
+## Posting description
+{truncate(job_description, 4000)}
+
+## kununu
+{kununu_block}
+
+Return JSON matching the schema."""
+
+
 def profile_draft_user_prompt(cv_text: str) -> str:
     return f"""## CV
 {truncate(cv_text, CV_MAX)}
 
 Draft a StellenRadar profile from this CV. Infer target_titles from the person's recent roles, \
-must_have from the technologies they actually use, seniority from their career stage, and \
-languages from the CV language evidence. German job market conventions apply. \
+written the way German job ads in their field name them; must_have from the core skills, \
+qualifications or tools the CV shows; seniority from their career stage; and languages from \
+the CV language evidence. German job market conventions apply. \
 Return JSON matching the schema."""

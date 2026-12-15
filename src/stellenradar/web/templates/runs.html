@@ -6,8 +6,13 @@
   <button type="submit">Run now</button>
 </form>
 <div id="run-result" role="status" aria-live="polite"></div>
+{% if run_active %}
+<div id="run-progress" hx-get="/runs/progress" hx-trigger="load, every 3s" hx-swap="outerHTML">
+  <p class="meta">Reading run progress…</p>
+</div>
+{% endif %}
 {% include "partials/runs_table.html" %}
 {% if run_active %}
-<p class="meta">A run is in progress — this table refreshes automatically.</p>
+<p class="meta">A run is in progress — the panel and table above refresh automatically.</p>
 {% endif %}
 {% endblock %}

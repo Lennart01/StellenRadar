@@ -97,6 +97,27 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     """,
     # 4: norm_city changed; recompute city_norm and fingerprint
     _renormalize_cities,
+    # 5: norm_city region words (Oldb, Westf., …) and aliases (Coblenz, Brunswick) changed
+    _renormalize_cities,
+    # 6: kununu employer lookups (per company_norm) and LLM salary estimates (per job)
+    """
+    CREATE TABLE kununu_companies (
+      company_norm TEXT PRIMARY KEY,
+      query TEXT NOT NULL,
+      slug TEXT, country TEXT, name TEXT,
+      score REAL, reviews INTEGER,
+      salary_ranges_json TEXT NOT NULL DEFAULT '[]',
+      fetched_at TEXT NOT NULL
+    );
+    CREATE TABLE salary_estimates (
+      job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+      estimate_eur INTEGER, low_eur INTEGER, high_eur INTEGER,
+      kununu_role TEXT, rationale TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL, prompt_version INTEGER NOT NULL,
+      kununu_fetched_at TEXT NOT NULL,
+      error TEXT, created_at TEXT NOT NULL
+    );
+    """,
 ]
 
 

@@ -21,10 +21,9 @@ import time
 from collections.abc import Iterator
 from urllib.parse import urlencode
 
-import httpx
-
 from ..config import XingCfg
 from ..dedup import apply_description
+from ..flaresolverr import FlareSolverrError, flare_get
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date, squeeze_blank_lines
 from ..profile import Profile, effective_searches
@@ -36,10 +35,11 @@ BASE_URL = "https://www.xing.com"
 SEARCH_URL = f"{BASE_URL}/jobs/search"
 PAGE_SIZE = 20
 DETAIL_SLEEP = (1.5, 3.5)
-FLARESOLVERR_MAX_TIMEOUT_MS = 60_000
-FLARESOLVERR_CLIENT_TIMEOUT_S = 90
 _MORE_LOCATIONS = re.compile(r"\s*\+\s*-?\d+\s*weitere.*$")
 _TRAILING_ID = re.compile(r"(\d+)$")
+# remoteOption filter id from the search page's remoteOptions aggregation (probed
+# 2026-12-15; the bare FULL_REMOTE value returns no cards)
+REMOTE_OPTION = "FULL_REMOTE.050e26"
 
 
 class XingSource:
@@ -62,41 +62,11 @@ class XingSource:
         None: FlareSolverr failed (error recorded, source stops for this run).
         "": Xing answered 404/410, i.e. the page does not exist (not a failure).
         """
-        data: dict | None = None
-        last_exc: Exception | None = None
-        # one retry: a single FlareSolverr blip must not kill the whole source for the run
-        for attempt in range(2):
-            if attempt:
-                time.sleep(2.0)
-            try:
-                resp = httpx.post(
-                    f"{self._flaresolverr_url}/v1",
-                    json={"cmd": "request.get", "url": url, "maxTimeout": FLARESOLVERR_MAX_TIMEOUT_MS},
-                    timeout=FLARESOLVERR_CLIENT_TIMEOUT_S,
-                )
-                data = resp.json()
-                last_exc = None
-                break
-            except (httpx.HTTPError, ValueError) as exc:
-                last_exc = exc
-        if last_exc is not None:
-            self._fail(f"request failed: {last_exc!r}")
+        try:
+            return flare_get(self._flaresolverr_url, url)
+        except FlareSolverrError as exc:
+            self._fail(str(exc))
             return None
-        solution = data.get("solution") if isinstance(data, dict) else None
-        if not isinstance(solution, dict):
-            solution = {}
-        status = data.get("status") if isinstance(data, dict) else None
-        if status == "ok" and solution.get("status") in (404, 410):
-            return ""
-        if status != "ok" or solution.get("status") != 200:
-            message = data.get("message") if isinstance(data, dict) else None
-            self._fail(str(message or f"status={status} http={solution.get('status')}"))
-            return None
-        body = solution.get("response")
-        if not isinstance(body, str):
-            self._fail("response without body")
-            return None
-        return body
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
@@ -105,18 +75,25 @@ class XingSource:
         external_skipped = 0
         first_request = True
         try:
-            for search in effective_searches(profile, self._cfg.max_title_queries):
+            for search in effective_searches(profile, self._cfg.max_titles):
+                where = "Germany (remote)" if search.remote else search.wo
                 for page in range(1, self._cfg.max_pages + 1):
                     if not first_request:
                         time.sleep(self._cfg.search_delay_s)
                     first_request = False
-                    query = urlencode(
-                        {"keywords": search.was, "location": search.wo, "radius": search.umkreis_km, "page": page}
-                    )
-                    html = self._flare_get(f"{SEARCH_URL}?{query}")
+                    params: dict[str, object] = {"keywords": search.was}
+                    if search.remote:
+                        params.update(location="Germany", remoteOption=REMOTE_OPTION)
+                    else:
+                        params.update(location=search.wo, radius=search.umkreis_km)
+                    params["page"] = page
+                    html = self._flare_get(f"{SEARCH_URL}?{urlencode(params)}")
                     if html is None:
                         return
                     cards, external = parse_cards(html)
+                    if search.remote:
+                        for card in cards:
+                            card.remote = True
                     external_skipped += external
                     self.report.fetched += len(cards) + external
                     new_cards = [c for c in cards if c.source_id not in seen_ids]
@@ -130,14 +107,14 @@ class XingSource:
                             # stopped early and later pages may hold unseen postings
                             self.report.truncated = True
                             self.report.warnings.append(
-                                f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {search.wo}; crawl truncated"
+                                f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {where}; crawl truncated"
                             )
                         break
                 else:
                     # no break: every page was full, so more results exist beyond max_pages
                     self.report.truncated = True
                     self.report.warnings.append(
-                        f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {search.wo}; crawl truncated"
+                        f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {where}; crawl truncated"
                     )
         finally:
             if external_skipped:
@@ -157,6 +134,10 @@ class XingSource:
             if i:
                 time.sleep(random.uniform(*DETAIL_SLEEP))
             html = self._flare_get(row["url"])
+            if self.report.progress_run_id is not None:
+                from .. import progress
+
+                progress.advance(self.report.progress_run_id, self.report.progress_step)
             if html is None:
                 # FlareSolverr failure: _fail already recorded the reason; do not
                 # burn attempts, the posting is retried next run.

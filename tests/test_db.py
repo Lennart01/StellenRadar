@@ -31,19 +31,23 @@ def test_failed_migration_rolls_back_completely(monkeypatch):
 def test_city_renormalization_migration_updates_city_norm_and_fingerprint(monkeypatch):
     conn = db.connect(":memory:")
     full = db.MIGRATIONS
-    monkeypatch.setattr(db, "MIGRATIONS", full[:-1])
+    last_renormalize = max(i for i, m in enumerate(full) if m is db._renormalize_cities)
+    monkeypatch.setattr(db, "MIGRATIONS", full[:last_renormalize])
     db.migrate(conn)
     conn.execute(
         """INSERT INTO jobs (fingerprint, title, company, city, title_norm, company_norm, city_norm,
                              first_seen_at, last_seen_at)
-           VALUES ('old', 'T', 'C', 'Weingarten (Baden)', 't', 'c', 'weingarten (baden)', 'x', 'x')"""
+           VALUES ('old', 'T', 'C', 'Weingarten (Baden)', 't', 'c', 'weingarten (baden)', 'x', 'x'),
+                  ('old', 'T', 'C', 'Oldenburg (Oldb)', 't', 'c', 'oldenburg (oldb)', 'x', 'x'),
+                  ('old', 'T', 'C', 'Coblenz', 't', 'c', 'coblenz', 'x', 'x')"""
     )
     conn.commit()
     monkeypatch.setattr(db, "MIGRATIONS", full)
     db.migrate(conn)
-    row = conn.execute("SELECT city_norm, fingerprint FROM jobs").fetchone()
-    assert row["city_norm"] == "weingarten"
-    assert row["fingerprint"] != "old"
+    rows = conn.execute("SELECT city_norm, fingerprint FROM jobs ORDER BY id").fetchall()
+    # the latest migration re-applies norm_city: region words (Oldb) and aliases (Coblenz)
+    assert [r["city_norm"] for r in rows] == ["weingarten", "oldenburg", "koblenz"]
+    assert all(r["fingerprint"] != "old" for r in rows)
 
 
 def test_claim_run_is_exclusive(conn):

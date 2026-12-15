@@ -7,8 +7,15 @@ import json
 import sqlite3
 
 from ..config import AppConfig
+from ..geo import SearchArea
 from ..profile import Profile
 from . import blockers, bm25
+
+# Every location string of a job's postings ("Karlsruhe; Ettlingen, Baden-Württemberg, Germany").
+LOCATIONS_RAW_SQL = (
+    "(SELECT group_concat(p.location_raw, '; ') FROM postings p "
+    "WHERE p.job_id = j.id AND p.location_raw != '') AS locations_raw"
+)
 
 
 def profile_hash(profile: Profile, cv_text: str) -> str:
@@ -22,8 +29,9 @@ def rescore(conn: sqlite3.Connection, profile: Profile, cv_text: str, cfg: AppCo
     from ..llm.prompts import ASSESS_PROMPT_VERSION
 
     phash = profile_hash(profile, cv_text)
-    jobs = conn.execute("SELECT * FROM jobs WHERE status = 'active'").fetchall()
+    jobs = conn.execute(f"SELECT j.*, {LOCATIONS_RAW_SQL} FROM jobs j WHERE j.status = 'active'").fetchall()
     scores = bm25.keyword_scores(jobs, profile)
+    area = SearchArea.from_profile(profile)
 
     for job in jobs:
         kw = scores.get(job["id"], 0.0)
@@ -42,7 +50,7 @@ def rescore(conn: sqlite3.Connection, profile: Profile, cv_text: str, cfg: AppCo
             except ValueError:
                 assessment = None
 
-        reasons = blockers.pre_blockers(job, profile)
+        reasons = blockers.pre_blockers(job, profile, area)
         if assessment is not None:
             reasons += blockers.post_blockers(assessment, profile)
         deduped = list(dict.fromkeys(reasons))

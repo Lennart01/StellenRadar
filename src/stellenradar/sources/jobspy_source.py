@@ -17,7 +17,7 @@ import pandas as pd
 
 from ..config import JobSpyCfg
 from ..models import Posting, SourceKind
-from ..profile import Profile, effective_searches
+from ..profile import Profile, SearchQuery, effective_searches
 from .base import SourceReport
 
 log = logging.getLogger(__name__)
@@ -51,28 +51,31 @@ class JobSpySource:
         from jobspy import scrape_jobs  # imported lazily: heavy dependency
 
         self.report = SourceReport()
-        searches = effective_searches(profile, self._cfg.max_title_queries)
+        searches = effective_searches(profile, self._cfg.max_titles)
         for i, search in enumerate(searches):
             if i:
                 time.sleep(self._cfg.search_delay_s)
-            df = self._scrape_with_retry(scrape_jobs, search.was, search.wo, search.umkreis_km)
+            df = self._scrape_with_retry(scrape_jobs, search)
             self.report.fetched += len(df)
             for row in df.itertuples(index=False):
-                posting = self._map_row(row)
+                posting = self._map_row(row, search.remote)
                 if posting is not None:
                     self.report.yielded += 1
                     yield posting
 
-    def _scrape_with_retry(self, scrape_jobs: Any, was: str, wo: str, umkreis_km: int) -> pd.DataFrame:
+    def _scrape_with_retry(self, scrape_jobs: Any, search: SearchQuery) -> pd.DataFrame:
         empty = pd.DataFrame()
+        if search.remote:
+            where: dict[str, Any] = {"location": "Germany", "is_remote": True}
+        else:
+            where = {"location": search.wo, "distance": max(5, round((search.umkreis_km or 50) / 1.609))}
 
         def run(sites: list[str]) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
             try:
                 df = scrape_jobs(
                     site_name=sites,
-                    search_term=was,
-                    location=wo,
-                    distance=max(5, round(umkreis_km / 1.609)),
+                    search_term=search.was,
+                    **where,
                     results_wanted=self._cfg.results_wanted,
                     hours_old=self._cfg.hours_old,
                     country_indeed="Germany",
@@ -115,7 +118,7 @@ class JobSpySource:
                 df = combined
         return df
 
-    def _map_row(self, row: Any) -> Posting | None:
+    def _map_row(self, row: Any, remote_search: bool = False) -> Posting | None:
         title = _clean(getattr(row, "title", None))
         company = _clean(getattr(row, "company", None))
         if not title or not company:
@@ -150,6 +153,8 @@ class JobSpySource:
 
         remote_raw = _clean(getattr(row, "is_remote", None))
         remote = bool(remote_raw) if remote_raw is not None else None
+        if remote_search:
+            remote = True  # the query asked for remote jobs only
 
         return Posting(
             source=site,

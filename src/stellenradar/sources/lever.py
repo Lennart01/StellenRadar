@@ -11,7 +11,7 @@ from ..config import LeverCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md
 from ..profile import Profile
-from .base import SourceReport, get_with_retry, is_germany
+from .base import AreaFilter, SourceReport, get_with_retry
 
 
 class LeverSource:
@@ -25,6 +25,7 @@ class LeverSource:
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
+        area = AreaFilter(profile, self.report, self.name, strict=True)
         for entry in self._cfg.companies:
             eu = entry.startswith("eu:")
             company = entry[3:] if eu else entry
@@ -48,10 +49,11 @@ class LeverSource:
                 posting = self._map_posting(item, company)
                 if posting is None:
                     continue
-                if not is_germany(posting.location_raw, profile):
+                if not area.keep(posting):
                     continue
                 self.report.yielded += 1
                 yield posting
+        area.finish()
 
     def _map_posting(self, item: dict, company: str) -> Posting | None:
         posting_id = item.get("id")

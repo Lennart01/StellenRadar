@@ -1,0 +1,26 @@
+{# Live progress of the active run. States per step: pending / running / done / failed / skipped. #}
+<div class="run-progress" role="status">
+<p class="run-progress-head">
+  Run #{{ run.run_id }}
+  <span class="meta">started {{ run.started_at }} · {{ elapsed_s }}s elapsed</span>
+</p>
+{% for s in steps %}
+<div class="run-step {{ s.state }}">
+  <span class="run-step-state">{{ s.state }}</span>
+  <span class="run-step-name">{{ s.name }}</span>
+  <span class="run-step-fraction meta">
+    {%- if s.name == 'fetch' -%}
+      {{ s.items | selectattr('state', 'in', ['done', 'failed']) | list | length }}/{{ s.total }}
+    {%- elif s.total is not none -%}{{ s.done }}/{{ s.total }}
+    {%- elif s.done -%}{{ s.done }}
+    {%- endif -%}
+  </span>
+  {%- if s.error %}<span class="run-step-error" title="{{ s.error }}">{{ s.error }}</span>{% endif %}
+  {%- if s.items %}
+  <span class="run-step-items meta">
+    {%- for item in s.items %}<span class="run-item {{ item.state }}" title="{{ item.error or item.detail }}">{{ item.label }}{% if item.detail and not item.error %} · {{ item.detail }}{% endif %}</span>{% if not loop.last %} · {% endif %}{% endfor -%}
+  </span>
+  {%- endif %}
+</div>
+{% endfor %}
+</div>

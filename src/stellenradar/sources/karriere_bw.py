@@ -1,9 +1,10 @@
 """Karriere Baden-Württemberg job-search API (kind: api).
 
 Land BW's career portal: every field of work, BW only by construction, so no
-keyword or location query. The API pages five listings at a time and ignores
-size parameters; the full stock (~160 listings) is fetched on every run, so
-absence from a complete crawl is real liveness evidence.
+keyword or location query; postings outside the profile's search area are
+dropped client-side (geo.SearchArea). The API pages five listings at a time and
+ignores size parameters; the full stock (~160 listings) is fetched on every run,
+so absence from a complete crawl is real liveness evidence.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from ..config import KarriereBwCfg
 from ..models import MAX_DESC_ATTEMPTS, MIN_DESCRIPTION_CHARS, Posting, SourceKind
 from ..normalize import html_to_md, squeeze_blank_lines
 from ..profile import Profile
-from .base import SourceReport, get_with_retry
+from .base import AreaFilter, SourceReport, cap_details, get_with_retry
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,13 @@ class KarriereBwSource:
 
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
+        area = AreaFilter(profile, self.report, self.name)
+        try:
+            yield from self._crawl(area)
+        finally:
+            area.finish()
+
+    def _crawl(self, area: AreaFilter) -> Iterator[Posting]:
         seen_ids: set[str] = set()
         for page in range(1, self._cfg.max_pages + 1):
             if page > 1:
@@ -67,12 +75,19 @@ class KarriereBwSource:
                 if posting is None or posting.source_id in seen_ids:
                     continue
                 seen_ids.add(posting.source_id)
+                if not area.keep(posting):
+                    continue
                 self.report.yielded += 1
                 yield posting
             pagination = data.get("pagination")
             if not (isinstance(pagination, dict) and pagination.get("has_next")):
                 return
-        self.report.errors.append(f"max_pages={self._cfg.max_pages} reached before the last page")
+        # same handling as every paged source: a truncated crawl is a warning, and it
+        # proves nothing about the postings it did not reach (no mark_gone evidence)
+        self.report.truncated = True
+        self.report.warnings.append(
+            f"karriere_bw: max_pages={self._cfg.max_pages} reached before the last page; crawl truncated"
+        )
 
     def _map_item(self, item: object) -> Posting | None:
         if not isinstance(item, dict):
@@ -106,7 +121,12 @@ class KarriereBwSource:
         failed fetches are collected in `failed_details`.
         """
         self.failed_details = []
-        todo = [p for p in postings if self._should_fetch(p)]
+        pending = [p for p in postings if self._should_fetch(p)]
+        todo = cap_details(pending, self._cfg.detail_max_per_run, self.report, self.name)
+        for posting in pending[len(todo):]:
+            # past the cap: store without text so the next run fetches the detail page
+            # (a stored description would mark the posting as done)
+            posting.description = ""
         for i, posting in enumerate(todo):
             if i:
                 time.sleep(DETAIL_SLEEP_S)

@@ -69,20 +69,23 @@ def test_arbeitsagentur_stops_when_ergebnisliste_missing():
     assert postings
 
 
-def test_greenhouse_maps_and_drops_madrid():
+def test_greenhouse_keeps_the_search_area_and_drops_abroad():
     data = json.loads(_load("greenhouse_n26.json"))
+    berlin = Profile(target_titles=["Engineer"], locations=[{"wo": "Berlin", "umkreis_km": 30}])
     with respx.mock:
         respx.get(url__startswith="https://boards-api.greenhouse.io").mock(
             return_value=httpx.Response(200, json=data)
         )
         src = GreenhouseSource(make_http_client(), GreenhouseCfg(boards=["n26"]))
-        postings = list(src.fetch(PROFILE))
+        postings = list(src.fetch(berlin))
+        # a München profile: Berlin is outside the area, the rest is abroad
+        assert list(src.fetch(PROFILE)) == []
+        assert any("outside the search area skipped" in w for w in src.report.warnings)
     assert postings
     for p in postings:
         assert p.title and p.company and p.url and p.source_id
-        # pure Madrid postings are dropped; mixed locations like
-        # "Barcelona, Berlin or Madrid" stay (they contain a German city)
-        assert p.location_raw.strip().casefold() != "madrid"
+        # Madrid/Barcelona/Paris postings are dropped; "Barcelona, Berlin or Madrid" stays
+        assert "berlin" in p.location_raw.casefold()
 
 
 def test_lever_maps():
@@ -178,32 +181,24 @@ def test_arbeitsagentur_429_then_success(monkeypatch):
     assert len(postings) == 5
 
 
-def test_is_germany_rules():
-    from stellenradar.sources.base import is_germany
-
-    profile = Profile(locations=[{"wo": "Tübingen", "umkreis_km": 25}])
-    assert is_germany("Remote - US", profile) is False
-    assert is_germany("Remote", profile) is True
-    assert is_germany("Tübingen", profile) is True  # normalized match against search wo
-    assert is_germany("Messenger Team", profile) is False  # no substring city match
-    assert is_germany("Berlin, Germany", profile) is True
-    assert is_germany("Karlsruhe or Stuttgart", profile) is True
-    assert is_germany("Madrid, Spain", profile) is False
-
-
-def test_is_germany_region_parentheticals():
-    from stellenradar.sources.base import is_germany
-
-    profile = Profile(locations=[{"wo": "Karlsruhe", "umkreis_km": 25}])
-    # state/region qualifiers are stripped; the city itself matches
-    assert is_germany("Karlsruhe (Baden)", profile) is True
-    assert is_germany("München (Oberbayern)", profile) is True
-    # city-distinguishing qualifiers must NOT be stripped
-    assert is_germany("Frankfurt (Oder)", profile) is False
-    # whole-string fallback survives a comma split ("Halle (Saale)" -> "saale")
-    assert is_germany("Halle, Germany", profile) is True
-
 # --- karriere_bw -------------------------------------------------------------
+
+# the fixtures list Tübingen, Karlsruhe, Freiburg and Ludwigsburg: all within 200 km of Stuttgart
+KB_PROFILE = Profile(target_titles=["Referent"], locations=[{"wo": "Stuttgart", "umkreis_km": 200}])
+
+
+@respx.mock
+def test_karriere_bw_drops_postings_outside_the_search_area(monkeypatch):
+    monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
+    respx.get(karriere_bw_mod.API_URL).mock(
+        return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page2.json")))
+    )
+    src = KarriereBwSource(make_http_client(), KarriereBwCfg())
+    karlsruhe = Profile(target_titles=["Referent"], locations=[{"wo": "Karlsruhe", "umkreis_km": 30}])
+    postings = list(src.fetch(karlsruhe))
+    assert {p.city for p in postings} == {"Karlsruhe"}
+    assert src.report.fetched == 5 and src.report.yielded == 2
+    assert "karriere_bw: 3 postings outside the search area skipped" in src.report.warnings
 
 
 @respx.mock
@@ -214,7 +209,7 @@ def test_karriere_bw_pages_until_has_next_false(monkeypatch):
         side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]])
     )
     src = KarriereBwSource(make_http_client(), KarriereBwCfg())
-    postings = list(src.fetch(PROFILE))
+    postings = list(src.fetch(KB_PROFILE))
     expected = sum(len(p["listings"]) for p in pages.values())
     assert len(postings) == expected == 10
     for p in postings:
@@ -238,21 +233,24 @@ def test_karriere_bw_error_mid_crawl_is_recorded_as_partial(monkeypatch):
         else httpx.Response(500)
     )
     src = KarriereBwSource(make_http_client(), KarriereBwCfg())
-    postings = list(src.fetch(PROFILE))
+    postings = list(src.fetch(KB_PROFILE))
     assert len(postings) == 5
     assert len(src.report.errors) == 1 and "page 2" in src.report.errors[0]
 
 
 @respx.mock
-def test_karriere_bw_max_pages_cap_is_an_error(monkeypatch):
-    # an incomplete crawl must not look healthy: absent postings would be marked gone
+def test_karriere_bw_max_pages_cap_is_a_truncated_crawl(monkeypatch):
+    # an incomplete crawl must not look complete (absent postings would be marked gone),
+    # and it is reported like every other paged source: truncated + a warning, not an error
     monkeypatch.setattr(karriere_bw_mod.time, "sleep", lambda *_: None)
     respx.get(karriere_bw_mod.API_URL).mock(
         return_value=httpx.Response(200, json=json.loads(_load("karriere_bw_page1.json")))
     )
     src = KarriereBwSource(make_http_client(), KarriereBwCfg(max_pages=2))
-    list(src.fetch(PROFILE))
-    assert any("max_pages=2" in e for e in src.report.errors)
+    list(src.fetch(KB_PROFILE))
+    assert src.report.truncated is True
+    assert src.report.errors == []
+    assert any("max_pages=2" in w for w in src.report.warnings)
 
 
 @respx.mock
@@ -268,7 +266,7 @@ def test_karriere_bw_enrich_replaces_summary_and_skips_stored(monkeypatch):
     src = KarriereBwSource(
         make_http_client(), KarriereBwCfg(), lambda source, sid: None if (source, sid) in stored else 0
     )
-    postings = list(src.fetch(PROFILE))
+    postings = list(src.fetch(KB_PROFILE))
     src.enrich_descriptions(postings)
     by_id = {p.source_id: p for p in postings}
     assert detail.call_count == 4  # the stored posting is skipped
@@ -285,7 +283,7 @@ def test_karriere_bw_enrich_failure_leaves_description_empty_for_retry(monkeypat
     )
     respx.get(url__startswith="https://karriere.baden-wuerttemberg.de/de/").mock(return_value=httpx.Response(500))
     src = KarriereBwSource(make_http_client(), KarriereBwCfg())
-    postings = list(src.fetch(PROFILE))
+    postings = list(src.fetch(KB_PROFILE))
     src.enrich_descriptions(postings)
     assert all(p.description == "" for p in postings)
     assert len(src.report.warnings) == 5
@@ -327,13 +325,15 @@ def _stellenanzeigen(monkeypatch, session: _FakeSession, **cfg) -> Stellenanzeig
     return src
 
 
-def test_stellenanzeigen_keeps_profile_city_and_drops_others(monkeypatch):
+def test_stellenanzeigen_keeps_the_search_area_and_drops_others(monkeypatch):
     # the same page is served for page 1 and 2: page 2 has no new cards, so paging stops
     session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
     src = _stellenanzeigen(monkeypatch, session)
     postings = list(src.fetch(SA_PROFILE))
-    assert [p.source_id for p in postings] == ["sde-132488"]
-    p = postings[0]
+    # Pforzheim 50 km: Pforzheim, Mühlacker, Karlsruhe, Sindelfingen; not Nordhorn/Hamburg/München
+    assert {p.city for p in postings} == {"Pforzheim", "Mühlacker", "Karlsruhe", "Sindelfingen"}
+    assert "stellenanzeigen: 3 postings outside the search area skipped" in src.report.warnings
+    p = next(p for p in postings if p.source_id == "sde-132488")
     assert p.company == "J. Esslinger GmbH & Co. KG"
     assert p.title == "Online-Redakteur (m/w/d)"
     assert p.city == "Pforzheim"
@@ -342,27 +342,17 @@ def test_stellenanzeigen_keeps_profile_city_and_drops_others(monkeypatch):
     assert len(session.calls) == 2
     assert session.calls[0][1] == {"fulltext": "Redakteur", "page": 1}
     assert src.report.fetched == 14  # 7 cards on each of the two pages
-    assert src.report.yielded == 1
+    assert src.report.yielded == 4
     assert src.report.errors == []
-
-
-def test_stellenanzeigen_cfg_cities_extend_the_filter(monkeypatch):
-    session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
-    src = _stellenanzeigen(monkeypatch, session, cities=["Karlsruhe", "Mühlacker"])
-    postings = list(src.fetch(SA_PROFILE))
-    cities = {p.city for p in postings}
-    assert {"Pforzheim", "Karlsruhe", "Mühlacker"} <= cities
-    assert not cities & {"Nordhorn", "Hamburg", "München"}
-    ids = [p.source_id for p in postings]
-    assert len(ids) == len(set(ids))
 
 
 def test_stellenanzeigen_id_is_job_id_not_city_digits(monkeypatch):
     # slug ".../pr-redakteur-m-w-d-nordhorn-16428433/": the id is 16428433, not "nordhorn-16428433"
     session = _FakeSession([(200, _load("stellenanzeigen_search.html"))])
-    src = _stellenanzeigen(monkeypatch, session, cities=["Nordhorn"])
-    ids = {p.source_id for p in src.fetch(SA_PROFILE)}
-    assert "16428433" in ids
+    src = _stellenanzeigen(monkeypatch, session)
+    nordhorn = Profile(target_titles=["Redakteur"], locations=[{"wo": "Nordhorn", "umkreis_km": 20}])
+    ids = {p.source_id for p in src.fetch(nordhorn)}
+    assert ids == {"16428433"}
 
 
 def test_stellenanzeigen_cloudflare_challenge_stops_source(monkeypatch):
@@ -714,9 +704,137 @@ def test_karriere_bw_gives_up_after_max_attempts_keeping_the_summary(monkeypatch
             return_value=httpx.Response(404)
         )
         src = KarriereBwSource(make_http_client(), KarriereBwCfg(), lambda source, sid: 2)
-        postings = list(src.fetch(PROFILE))
+        postings = list(src.fetch(KB_PROFILE))
         summaries = {p.source_id: p.description for p in postings}
         src.enrich_descriptions(postings)
     assert all(p.description == summaries[p.source_id] and p.description for p in postings)
     assert sorted(src.failed_details) == sorted(summaries)
     assert any("giving up" in w for w in src.report.warnings)
+
+
+# --- search generation: remote_only, angebotsart, per-search paging -----------------
+
+
+@respx.mock
+def test_ba_remote_only_searches_germany_wide_fully_remote():
+    route = respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, json={"maxErgebnisse": 0}))
+    profile = Profile(target_titles=["Redakteur"], remote="remote_only")
+    list(ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg()).fetch(profile))
+    params = dict(route.calls[0].request.url.params)
+    assert params["homeoffice"] == "prozentual_100"
+    assert "wo" not in params and "umkreis" not in params
+
+
+@respx.mock
+def test_ba_student_profile_also_searches_ausbildung_and_praktikum():
+    route = respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, json={"maxErgebnisse": 0}))
+    for seniority, expected in ((["mid"], ["1"]), (["student", "junior"], ["1", "4", "34"])):
+        route.calls.clear()
+        profile = Profile(target_titles=["Informatik"], seniority=seniority, locations=[{"wo": "Berlin"}])
+        list(ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg()).fetch(profile))
+        assert [c.request.url.params["angebotsart"] for c in route.calls] == expected
+
+
+@respx.mock
+def test_ba_stop_condition_counts_each_search_on_its_own():
+    # report.fetched accumulates over searches; the second search must still page to its end
+    items = json.loads(_load("ba_search.json"))["ergebnisliste"][:5]
+
+    def handler(request):
+        was, page = request.url.params["was"], int(request.url.params["page"])
+        tagged = [dict(i, referenznummer=f"{was}-{page}-{n}") for n, i in enumerate(items)]
+        return httpx.Response(200, json={"ergebnisliste": tagged, "maxErgebnisse": 10})
+
+    route = respx.get(SEARCH_URL).mock(side_effect=handler)
+    profile = Profile(target_titles=["A", "B"], locations=[{"wo": "Berlin"}])
+    src = ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg(page_size=5))
+    list(src.fetch(profile))
+    assert [(c.request.url.params["was"], c.request.url.params["page"]) for c in route.calls] == [
+        ("A", "1"), ("A", "2"), ("B", "1"), ("B", "2")
+    ]
+
+
+@respx.mock
+def test_xing_remote_only_uses_the_remote_filter(monkeypatch):
+    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
+    route = respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_search.html")))
+    profile = Profile(target_titles=["Redakteur"], remote="remote_only")
+    postings = list(XingSource(XingCfg(), "http://localhost:8191").fetch(profile))
+    body = json.loads(route.calls[0].request.content)
+    assert body["url"] == (
+        "https://www.xing.com/jobs/search?keywords=Redakteur&location=Germany"
+        "&remoteOption=FULL_REMOTE.050e26&page=1"
+    )
+    assert postings and all(p.remote is True for p in postings)
+
+
+def test_linkedin_remote_only_uses_the_remote_filter(monkeypatch):
+    from stellenradar.config import LinkedInCfg
+    from stellenradar.sources.linkedin import LinkedInSource
+
+    monkeypatch.setattr("stellenradar.sources.linkedin.time.sleep", lambda *_: None)
+    seen: list[dict] = []
+
+    class _Session:
+        def get(self, url, params=None, timeout=None, proxies=None):
+            seen.append(params or {})
+            return _FakeResponse(200, "")
+
+        def close(self):
+            pass
+
+    src = LinkedInSource(LinkedInCfg())
+    src._new_session = lambda: _Session()
+    list(src.fetch(Profile(target_titles=["Redakteur"], remote="remote_only")))
+    assert seen[0]["location"] == "Germany" and seen[0]["f_WT"] == "2"
+    assert "distance" not in seen[0]
+
+
+def test_jobspy_remote_only_asks_for_remote_jobs(monkeypatch):
+    import sys
+    import types
+
+    import pandas as pd
+
+    from stellenradar.config import JobSpyCfg
+    from stellenradar.sources.jobspy_source import JobSpySource
+
+    calls: list[dict] = []
+
+    def fake_scrape_jobs(**kwargs):
+        calls.append(kwargs)
+        return pd.DataFrame([{"id": "in-1", "title": "Redakteur", "company": "Acme", "location": "Berlin"}])
+
+    monkeypatch.setitem(sys.modules, "jobspy", types.SimpleNamespace(scrape_jobs=fake_scrape_jobs))
+    postings = list(JobSpySource(JobSpyCfg()).fetch(Profile(target_titles=["Redakteur"], remote="remote_only")))
+    assert calls[0]["location"] == "Germany" and calls[0]["is_remote"] is True
+    assert "distance" not in calls[0]
+    assert postings[0].remote is True
+
+
+def test_empty_ats_lists_build_no_source():
+    from stellenradar.config import AppConfig, Settings
+    from stellenradar.sources import build_sources
+
+    names = {s.name for s in build_sources(AppConfig(), Settings(_env_file=None), make_http_client())}
+    assert not names & {"greenhouse", "lever", "personio"}
+    cfg = AppConfig.model_validate({"sources": {"greenhouse": {"boards": ["n26"]}}})
+    assert "greenhouse" in {s.name for s in build_sources(cfg, Settings(_env_file=None), make_http_client())}
+
+
+@respx.mock
+def test_ba_detail_cap_fetches_the_first_n_and_warns(monkeypatch):
+    from stellenradar.sources import arbeitsagentur as ba_mod
+
+    monkeypatch.setattr(ba_mod.time, "sleep", lambda *_: None)
+    detail = respx.get(url__startswith=ba_mod.DETAIL_URL).mock(
+        return_value=httpx.Response(200, json={"stellenangebotsBeschreibung": "Text"})
+    )
+    src = ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg(detail_max_per_run=2))
+    postings = [
+        Posting(source="arbeitsagentur", source_kind=SourceKind.api, source_id=f"r{i}", url="u", title="t", company="c")
+        for i in range(5)
+    ]
+    src.enrich_descriptions(postings)
+    assert detail.call_count == 2
+    assert "arbeitsagentur: 3 more descriptions pending" in src.report.warnings

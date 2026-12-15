@@ -21,12 +21,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 
-from .. import cli, db, util
+from .. import cli, db, progress, util
 from ..config import Settings
 from ..matching.score import profile_hash, rescore
 from ..models import MIN_DESCRIPTION_CHARS
 from ..pipeline import ProfileMissing, RunInProgress, claim_run, fail_orphaned_runs, fail_run, run_once
-from ..profile import Profile
+from ..profile import MAX_RADIUS_KM, Profile
 
 log = logging.getLogger(__name__)
 
@@ -107,9 +107,15 @@ def _job_rows(conn: sqlite3.Connection, filters: dict) -> tuple[list[sqlite3.Row
     sql = f"""
         SELECT j.*,
                (SELECT group_concat(DISTINCT p.source) FROM postings p WHERE p.job_id = j.id) AS _sources,
-               a.stage AS _stage
+               a.stage AS _stage,
+               k.slug AS kununu_slug, k.country AS kununu_country, k.score AS kununu_score,
+               k.reviews AS kununu_reviews,
+               s.estimate_eur AS salary_estimate, s.low_eur AS salary_low, s.high_eur AS salary_high,
+               s.kununu_role AS salary_role
         FROM jobs j
         LEFT JOIN applications a ON a.job_id = j.id
+        LEFT JOIN kununu_companies k ON k.company_norm = j.company_norm
+        LEFT JOIN salary_estimates s ON s.job_id = j.id
         {where_sql}
         ORDER BY {order}
         LIMIT ? OFFSET ?
@@ -288,7 +294,7 @@ def create_app() -> FastAPI:
                 return 0
             from ..llm.assess import max_limit, pending_candidates
 
-            limit = max_limit(0, cfg)
+            limit = max_limit(None, cfg)
             if limit == 0:  # batch_max_jobs: 0 disables the batch
                 return 0
             conn = get_conn()
@@ -389,6 +395,10 @@ def create_app() -> FastAPI:
             profile = _safe_profile()
             cv_text = util.read_cv_text(settings)
             assessment, assessment_error = _assessment_for(conn, job_id, profile, cv_text)
+            kununu = conn.execute(
+                "SELECT * FROM kununu_companies WHERE company_norm = ?", (job["company_norm"],)
+            ).fetchone()
+            salary = conn.execute("SELECT * FROM salary_estimates WHERE job_id = ?", (job_id,)).fetchone()
         finally:
             conn.close()
         blocked = []
@@ -411,6 +421,8 @@ def create_app() -> FastAPI:
                 application=application,
                 assessment=assessment,
                 assessment_error=assessment_error,
+                kununu=kununu,
+                salary=salary,
                 description_html=render_md(job["description"]),
                 blocked_reasons=blocked,
                 ghost_reasons_text=", ".join(ghost_reasons),
@@ -539,7 +551,7 @@ def create_app() -> FastAPI:
                     request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="no profile")
                 )
             cv_text = util.read_cv_text(settings)
-            limit = max_limit(0, cfg)
+            limit = max_limit(None, cfg)
             if limit == 0:  # batch_max_jobs: 0 disables the batch
                 return templates.TemplateResponse(
                     request, "partials/batch_assess_started.html", base_ctx(request, started=False, message="batch assessment disabled (llm.batch_max_jobs: 0)")
@@ -765,6 +777,19 @@ def create_app() -> FastAPI:
             request, "runs.html", base_ctx(request, runs=runs, run_active=run_active)
         )
 
+    @app.get("/runs/progress", response_class=HTMLResponse)
+    def runs_progress(request: Request):
+        """Live phase progress of the active run; empty while no run is active."""
+        run = progress.active()
+        if run is None:
+            return HTMLResponse("")
+        started = util.parse_iso(run.started_at)
+        elapsed_s = int((datetime.now(UTC) - started).total_seconds()) if started else 0
+        ctx = base_ctx(request, run=run, steps=run.view(), elapsed_s=elapsed_s)
+        if request.headers.get("HX-Request") == "true":
+            return templates.TemplateResponse(request, "partials/run_progress.html", ctx)
+        return HTMLResponse("")
+
     @app.post("/runs", response_class=HTMLResponse)
     def trigger_run(request: Request):
         # Claim the run here, in the request thread: a concurrent run (scheduler or
@@ -848,8 +873,15 @@ def create_app() -> FastAPI:
         umkreis_km: int = Form(50),
     ):
         wo = wo.strip()
-        umkreis_km = max(5, min(200, umkreis_km))
         form_ctx = {"last_wo": wo, "last_umkreis_km": umkreis_km}
+        if not 1 <= umkreis_km <= MAX_RADIUS_KM:
+            return templates.TemplateResponse(
+                request,
+                "profile.html",
+                base_ctx(
+                    request, profile_text="", message=f"Radius must be 1-{MAX_RADIUS_KM} km", **form_ctx
+                ),
+            )
         if not _llm_configured(settings):
             return templates.TemplateResponse(
                 request,

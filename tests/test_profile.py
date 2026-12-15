@@ -29,10 +29,32 @@ def test_titles_expanded_per_location():
         assert s.umkreis_km == 25
 
 
-def test_max_titles_caps():
+def test_max_titles_caps_target_titles_not_their_abbreviations():
+    # the "(SRE)" abbreviation is searched too, without using up a slot of the cap
     searches = effective_searches(_profile(), max_titles=2)
     was_list = [s.was for s in searches]
-    assert was_list == ["Cloud Platform Engineer", "Site Reliability Engineer"]
+    assert was_list == ["Cloud Platform Engineer", "Site Reliability Engineer", "SRE"]
+
+
+def test_remote_only_adds_germany_wide_remote_queries_and_needs_no_location():
+    profile = _profile(remote="remote_only", locations=[])
+    searches = effective_searches(profile, max_titles=1)
+    assert [(s.was, s.wo, s.umkreis_km, s.remote) for s in searches] == [
+        ("Cloud Platform Engineer", "", None, True)
+    ]
+    with_location = effective_searches(_profile(remote="remote_only"), max_titles=1)
+    assert [(s.wo, s.remote) for s in with_location] == [("Karlsruhe", False), ("", True)]
+
+
+def test_unknown_profile_key_is_an_error():
+    # a renamed or misspelt key ("searches:", "location:") must not be ignored silently
+    with pytest.raises(ValueError, match="searches"):
+        Profile.model_validate({"target_titles": ["X"], "searches": [{"was": "X", "wo": "Berlin"}]})
+
+
+def test_radius_is_bounded():
+    with pytest.raises(ValueError):
+        Profile.model_validate({"locations": [{"wo": "Berlin", "umkreis_km": 201}]})
 
 
 def test_no_locations_yields_nothing():
@@ -63,6 +85,34 @@ def test_multiple_locations_combined_with_all_titles():
 def test_case_insensitive_title_dedup():
     profile = _profile(target_titles=["cloud platform engineer", "Cloud Platform Engineer"])
     assert len(effective_searches(profile)) == 1
+
+
+def test_packaged_defaults_are_profession_agnostic():
+    # The bundled profile must not carry search terms or locations: a fresh install
+    # must not silently crawl someone else's (or the maintainer's) job market.
+    import yaml
+
+    from stellenradar.config import DEFAULTS_DIR
+
+    profile = Profile.model_validate(yaml.safe_load((DEFAULTS_DIR / "profile.yaml").read_text()))
+    assert profile.target_titles == []
+    assert profile.locations == []
+    cfg = yaml.safe_load((DEFAULTS_DIR / "config.yaml").read_text())
+    # the regional (BW-only) source is opt-in
+    assert cfg["sources"]["karriere_bw"]["enabled"] is False
+
+
+def test_unknown_config_key_is_an_error():
+    from pydantic import ValidationError
+
+    from stellenradar.config import AppConfig
+
+    # renamed keys (max_title_queries -> max_titles, stellenanzeigen.cities removed) fail loudly
+    with pytest.raises(ValidationError, match="max_title_queries"):
+        AppConfig.model_validate({"sources": {"linkedin": {"max_title_queries": 3}}})
+    with pytest.raises(ValidationError, match="cities"):
+        AppConfig.model_validate({"sources": {"stellenanzeigen": {"cities": ["Berlin"]}}})
+
 
 def test_config_validation_rejects_bad_values():
     from pydantic import ValidationError

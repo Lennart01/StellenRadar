@@ -2,7 +2,7 @@
 <table id="job-table-inner">
   <thead>
     <tr>
-      <th scope="col">Score</th><th scope="col">Title</th><th scope="col">Company</th><th scope="col">City</th><th scope="col">Sources</th>
+      <th scope="col">Score</th><th scope="col">Title</th><th scope="col">Company</th><th scope="col" class="num" title="kununu employer score, 1–5">kununu</th><th scope="col">City</th><th scope="col" class="num" title="LLM estimate, yearly gross">Est. salary</th><th scope="col">Sources</th>
       <th scope="col">Open</th><th scope="col" title="Reposts">↻</th><th scope="col">Ghost</th><th scope="col">Stage</th>
     </tr>
   </thead>
@@ -12,7 +12,9 @@
       <td>{{ score_badge(row.final_score, row.llm_score) }}</td>
       <td><a href="/jobs/{{ row.id }}">{{ row.title }}</a></td>
       <td>{{ row.company }}</td>
+      <td class="num">{% if row.kununu_slug and row.kununu_score is not none %}<a href="https://www.kununu.com/{{ row.kununu_country }}/{{ row.kununu_slug }}" rel="noopener" title="{{ row.kununu_reviews }} reviews on kununu">{{ '%.1f'|format(row.kununu_score) }}</a>{% endif %}</td>
       <td>{{ row.city }}</td>
+      <td class="num">{% if row.salary_estimate is not none %}<span title="{{ row.salary_low }}–{{ row.salary_high }} € · kununu role: {{ row.salary_role or 'none' }}">{{ (row.salary_estimate / 1000)|round|int }}k €</span>{% endif %}</td>
       <td>{% for src in row.sources %}<span class="source-chip">{{ src }}</span>{% endfor %}</td>
       <td>{{ row.open_days }}d</td>
       <td>{% if row.repost_count %}<span class="repost-mark">↻ {{ row.repost_count }}</span>{% endif %}</td>
@@ -20,7 +22,7 @@
       <td>{% if row.stage %}<span class="stage-pill {{ row.stage }}">{{ row.stage }}</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="9">
+    <tr><td colspan="11">
       {% if has_filters %}
         No jobs match the filters. <a href="/">Clear filters</a>
       {% else %}

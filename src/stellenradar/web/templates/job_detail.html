@@ -30,6 +30,29 @@
   <dt>Last seen</dt><dd>{{ job.last_seen_at }}</dd>
   <dt>First posted</dt><dd>{{ job.first_posted_at or '—' }}</dd>
   <dt>Reposts</dt><dd>{{ job.repost_count }}</dd>
+  <dt>kununu</dt>
+  <dd>
+    {% if kununu and kununu.slug %}
+      <a href="https://www.kununu.com/{{ kununu.country }}/{{ kununu.slug }}" rel="noopener">{% if kununu.score is not none %}{{ '%.1f'|format(kununu.score) }}{% else %}no score{% endif %}</a>
+      · {{ kununu.reviews }} reviews
+    {% elif kununu %}
+      no kununu profile found
+    {% else %}
+      —
+    {% endif %}
+  </dd>
+  <dt>Estimated salary</dt>
+  <dd>
+    {% if salary and salary.estimate_eur is not none %}
+      {{ "{:,}".format(salary.estimate_eur)|replace(",", ".") }} €
+      ({{ "{:,}".format(salary.low_eur)|replace(",", ".") }}–{{ "{:,}".format(salary.high_eur)|replace(",", ".") }} €)
+      · kununu role: {{ salary.kununu_role or 'none' }}
+      <br><span class="meta">{{ salary.rationale }}</span>
+    {% else %}
+      —
+    {% endif %}
+    {% if salary and salary.error %}<br><span class="meta">last estimate error: {{ salary.error }}</span>{% endif %}
+  </dd>
 </dl>
 
 <h2>Postings</h2>
@@ -62,7 +85,7 @@
       · salary: {{ assessment.salary_min_eur or '?' }}–{{ assessment.salary_max_eur or '?' }} €
     {% endif %}
     · contract: {{ assessment.contract }}
-    {% if assessment.tech_stack %} · stack: {{ assessment.tech_stack|join(', ') }}{% endif %}
+    {% if assessment.key_requirements %} · requirements: {{ assessment.key_requirements|join(', ') }}{% endif %}
   </p>
   {% if assessment_error %}<p class="meta">last assessment error: {{ assessment_error }}</p>{% endif %}
 </div>

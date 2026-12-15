@@ -96,6 +96,31 @@ def test_score_sort_puts_rated_jobs_above_unrated(client: TestClient) -> None:
     assert order == ["rated-high", "rated-low", "unrated-high-kw"]
 
 
+def test_kununu_score_and_salary_estimate_are_shown(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        job_id = _seed_scored_job(conn, "kn-job", llm_score=80)
+        conn.execute(
+            """INSERT INTO kununu_companies (company_norm, query, slug, country, name, score, reviews, fetched_at)
+               VALUES ('acme', 'Acme', 'acme', 'de', 'Acme', 4.2, 10, 't')"""
+        )
+        conn.execute(
+            """INSERT INTO salary_estimates (job_id, estimate_eur, low_eur, high_eur, kununu_role, rationale,
+                                             model, prompt_version, kununu_fetched_at, created_at)
+               VALUES (?, 72000, 65000, 80000, 'Softwareentwickler:in', 'because', 'm', 1, 't', 't')""",
+            (job_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    index = client.get("/")
+    assert ">4.2</a>" in index.text
+    assert "72k €" in index.text
+    detail = client.get(f"/jobs/{job_id}")
+    assert "72.000 €" in detail.text
+    assert "because" in detail.text
+
+
 def test_newest_sort_uses_posted_date_and_puts_undated_last(client: TestClient) -> None:
     conn = _conn(client)
     try:
@@ -171,6 +196,58 @@ def test_runs_trigger_reports_in_progress(client: TestClient) -> None:
     resp = client.post("/runs")
     assert resp.status_code == 200
     assert "already in progress" in resp.text
+
+
+def test_runs_progress_empty_without_active_run(client: TestClient) -> None:
+    resp = client.get("/runs/progress", headers={"HX-Request": "true"})
+    assert resp.status_code == 200
+    assert resp.text == ""
+
+
+def test_runs_progress_shows_active_run_phases(client: TestClient) -> None:
+    from stellenradar import progress as prog
+
+    started = datetime.now(UTC).isoformat(timespec="seconds")
+    prog.begin(7, started)
+    prog.total(7, "fetch", 3)
+    prog.add_item(7, "fetch", "arbeitsagentur", prog.DONE, detail="159")
+    prog.add_item(7, "fetch", "linkedin", prog.PENDING)
+    prog.add_item(7, "fetch", "xing", prog.FAILED, error="flare down")
+    prog.set_progress(7, "assess", 23, 50)
+    prog.skip(7, "kununu")
+    prog.skip(7, "salary")
+    prog.skip(7, "notify")
+    try:
+        resp = client.get("/runs/progress", headers={"HX-Request": "true"})
+        assert resp.status_code == 200
+        text = resp.text
+        assert "Run #7" in text
+        assert "arbeitsagentur" in text and "159" in text
+        assert "flare down" in text
+        assert "23/50" in text
+        assert "skipped" in text
+        # the first unfinished step is rendered as the running one
+        assert 'run-step running' in text
+        # no run without HX-Request: the partial is not leaked to full navigations
+        assert client.get("/runs/progress").text == ""
+    finally:
+        prog.finish()
+
+
+def test_runs_page_polls_the_progress_panel_while_a_run_is_active(client: TestClient) -> None:
+    conn = _conn(client)
+    try:
+        conn.execute(
+            "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
+            (datetime.now(UTC).isoformat(timespec="seconds"),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    resp = client.get("/runs")
+    assert resp.status_code == 200
+    assert 'id="run-progress"' in resp.text
+    assert "/runs/progress" in resp.text
 
 
 def test_pagination_links_are_url_encoded(client: TestClient) -> None:

@@ -34,6 +34,7 @@ PAGE_SIZE = 10
 MAX_ATTEMPTS = 5
 RETRY_SLEEP = (1.5, 3.5)
 DETAIL_SLEEP = (1.5, 3.5)
+REMOTE_WORKPLACE = "2"  # f_WT: 1 on-site, 2 remote, 3 hybrid
 
 
 class LinkedInSource:
@@ -88,18 +89,17 @@ class LinkedInSource:
         self.report = SourceReport()
         self._blocked = False
         seen_ids: set[str] = set()
-        searches = effective_searches(profile, self._cfg.max_title_queries)
+        searches = effective_searches(profile, self._cfg.max_titles)
         for i, search in enumerate(searches):
             if self._blocked:
                 break
             if i:
-                time.sleep(15)
-            params: dict[str, object] = {
-                "keywords": search.was,
-                "location": search.wo,
-                "distance": max(5, round(search.umkreis_km / 1.609)),
-                "f_TPR": f"r{self._cfg.hours_old * 3600}",
-            }
+                time.sleep(self._cfg.search_delay_s)
+            params: dict[str, object] = {"keywords": search.was, "f_TPR": f"r{self._cfg.hours_old * 3600}"}
+            if search.remote:
+                params.update(location="Germany", f_WT=REMOTE_WORKPLACE)
+            else:
+                params.update(location=search.wo, distance=max(5, round((search.umkreis_km or 50) / 1.609)))
             start = 0
             collected = 0
             while start < 1000 and collected < self._cfg.results_wanted:
@@ -115,7 +115,7 @@ class LinkedInSource:
                     if not str(card.get("data-entity-urn", "")):
                         continue
                     seen_ids.add(str(card.get("data-entity-urn", "")).split(":")[-1])
-                    posting = self._map_card(card)
+                    posting = self._map_card(card, search.remote)
                     if posting is None:
                         continue
                     collected += 1
@@ -134,7 +134,7 @@ class LinkedInSource:
         soup = BeautifulSoup(html, "html.parser")
         return soup.find_all(class_="base-search-card")
 
-    def _map_card(self, card) -> Posting | None:
+    def _map_card(self, card, remote_search: bool = False) -> Posting | None:
         title_tag = card.find("h3", class_="base-search-card__title")
         company_tag = card.find("h4", class_="base-search-card__subtitle")
         location_tag = card.find("span", class_="job-search-card__location")
@@ -163,7 +163,7 @@ class LinkedInSource:
             company=company,
             city=location.split(",")[0].strip(),
             location_raw=location,
-            remote=True if "remote" in text else None,
+            remote=True if remote_search or "remote" in text else None,
             description="",
             posted_at=posted_at,
             raw={},
@@ -184,6 +184,10 @@ class LinkedInSource:
                 time.sleep(random.uniform(*DETAIL_SLEEP))
             job_id = row["source_id"].removeprefix("li-")
             resp = self._get(DETAIL_URL.format(job_id=job_id))
+            if self.report.progress_run_id is not None:
+                from .. import progress
+
+                progress.advance(self.report.progress_run_id, self.report.progress_step)
             if resp is None:
                 # A throttle (or network error) is not the posting's fault: do not
                 # burn desc_attempts; the next run retries.

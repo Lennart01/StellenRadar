@@ -20,7 +20,7 @@ from stellenradar.matching import blockers
 from stellenradar.matching.bm25 import keyword_scores
 from stellenradar.models import Posting, SourceKind
 from stellenradar.notify import discord
-from stellenradar.profile import Profile, load_profile
+from stellenradar.profile import Profile, SearchQuery, load_profile
 from stellenradar.sources import arbeitsagentur, base, lever, xing
 from stellenradar.web.app import create_app
 
@@ -221,17 +221,6 @@ def test_batch_max_jobs_zero_makes_no_llm_calls(conn, now, monkeypatch) -> None:
     cfg.llm.max_jobs_per_run = 0
     assert assess_pending(conn, client, profile, "", cfg) == 0
     assert pending_candidates(conn, profile, "", cfg, 0)  # falsy limit = unlimited contract
-
-
-# --- M3: is_germany keeps second-tier German cities --------------------------------------
-
-
-def test_is_germany_second_tier_cities() -> None:
-    profile = Profile(locations=[])
-    for city in ["Tübingen", "Ulm", "Heilbronn", "Konstanz", "Ingolstadt", "Würzburg", "Erlangen"]:
-        assert base.is_germany(city, profile) is True, city
-    assert base.is_germany("Madrid, Spain", profile) is False
-    assert base.is_germany("Frankfurt (Oder)", profile) is False  # qualifier not stripped
 
 
 # --- M4: BA stops on actually-fetched counts and flags truncation ------------------------
@@ -496,7 +485,7 @@ def test_jobspy_retry_dedupes_on_id() -> None:
 
     monkey = __import__("pytest").MonkeyPatch()
     monkey.setattr(_time, "sleep", lambda *_: None)
-    df = src._scrape_with_retry(fake_scrape_jobs, "dev", "Berlin", 50)
+    df = src._scrape_with_retry(fake_scrape_jobs, SearchQuery(was="dev", wo="Berlin", umkreis_km=50))
     monkey.undo()
     assert sorted(df["id"]) == ["in-1", "in-2", "in-3"]  # in-2 not double-counted
 
@@ -571,8 +560,10 @@ def test_xing_flare_get_retries_once() -> None:
         return FakeResp()
 
     monkey = __import__("pytest").MonkeyPatch()
-    monkey.setattr(xing.httpx, "post", fake_post)
-    monkey.setattr(xing.time, "sleep", lambda *_: None)
+    from stellenradar import flaresolverr
+
+    monkey.setattr(flaresolverr.httpx, "post", fake_post)
+    monkey.setattr(flaresolverr.time, "sleep", lambda *_: None)
     html = src._flare_get("https://www.xing.com/jobs/search?x=1")
     monkey.undo()
     assert html == "<html>ok</html>"

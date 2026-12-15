@@ -6,9 +6,11 @@ import shutil
 from pathlib import Path
 
 import typer
+import yaml
 
 from . import db, util
 from .config import DEFAULTS_DIR
+from .profile import MAX_RADIUS_KM
 
 app = typer.Typer(help="StellenRadar: self-hosted job tracker for Germany.", no_args_is_help=True)
 profile_app = typer.Typer(help="Profile management.", no_args_is_help=True)
@@ -23,10 +25,45 @@ def _ensure_data_dir(settings) -> Path:
         target = data_dir / name
         if not target.exists():
             shutil.copyfile(DEFAULTS_DIR / name, target)
+        elif name == "profile.yaml" and _is_old_bundled_profile(target.read_text(encoding="utf-8")):
+            # A profile copied by an older version still carries the old bundled
+            # Berlin search term; the packaged default is neutral, so refresh it.
+            # A user-edited profile is never touched.
+            shutil.copyfile(DEFAULTS_DIR / name, target)
     conn = db.connect(util.db_path(settings))
     db.migrate(conn)
     conn.close()
     return data_dir
+
+
+_OLD_BUNDLED_PROFILE = {
+    "name": "",
+    "cv_path": "cv.md",
+    "target_titles": [],
+    "seniority": ["mid", "senior"],
+    "must_have": [],
+    "nice_to_have": [],
+    "exclude_title_keywords": [],
+    "exclude_companies": [],
+    "block_zeitarbeit": True,
+    "min_salary_eur": None,
+    "remote": "any",
+    "languages": {"german": "C1", "english": "C1"},
+    "locations": [{"wo": "Berlin", "umkreis_km": 50}],
+}
+
+
+def _is_old_bundled_profile(text: str) -> bool:
+    """True when a profile.yaml is still the old bundled default (untouched Berlin placeholder).
+
+    Compared as parsed YAML, so comment-only edits of the old default do not block
+    the refresh; any user content (titles, keywords, locations) keeps the file as-is.
+    """
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False
+    return isinstance(raw, dict) and raw == _OLD_BUNDLED_PROFILE
 
 
 @app.command()
@@ -43,7 +80,7 @@ def profile_init(
     cv: Path = typer.Option(..., "--cv", help="CV file (.pdf, .md or .txt) to extract the profile from."),  # noqa: B008
     force: bool = typer.Option(False, "--force", help="Overwrite an existing profile.yaml."),
     wo: str = typer.Option("", "--wo", help="Search city for the generated locations (a CV carries none)."),
-    umkreis_km: int = typer.Option(50, "--umkreis-km", help="Search radius in km."),
+    umkreis_km: int = typer.Option(50, "--umkreis-km", min=1, max=MAX_RADIUS_KM, help="Search radius in km."),
 ) -> None:
     """Draft profile.yaml from a CV via the LLM endpoint."""
     settings = util.load_settings()
@@ -207,7 +244,7 @@ def rescore(
 
 @app.command("assess-all")
 def assess_all_cmd(
-    limit: int = typer.Option(0, "--limit", help="Cap the number of jobs (0 = all)."),
+    limit: int | None = typer.Option(None, "--limit", min=1, help="Cap the number of jobs (default: all)."),
 ) -> None:
     """Batch LLM-assess every unrated job, with a progress bar."""
     util.setup_logging()

@@ -5,16 +5,29 @@
 schedule: {cron: "0 7,13,19 * * *", timezone: Europe/Berlin}
 
 sources:
-  # Bundesagentur für Arbeit REST API (clean API source).
+  # Common knobs (same meaning in every source that has them):
+  #   max_titles: how many profile target_titles are searched (an abbreviation in
+  #     parentheses, e.g. "(SRE)", is searched too without using a slot); each title
+  #     runs once per profile location. null = all titles.
+  #   search_delay_s: pause between two search requests.
+  #   max_pages: page cap per search; a crawl that hits it is reported as truncated.
+  #   detail_max_per_run: description fetches per run; null = no cap.
+  # Location: every source keeps only jobs inside the profile's search area (radius
+  # around each profile location, remote jobs anywhere in Germany); jobs whose
+  # location is unknown are kept. Sites that ignore location are filtered client-side.
+
+  # Bundesagentur für Arbeit REST API (clean API source). Searches every title by default.
   # veroeffentlicht_seit_days: null fetches the full open stock per query (the
   # API filters server-side on veroeffentlichtseit); a number 1..100 limits it.
-  arbeitsagentur: {enabled: true, veroeffentlicht_seit_days: null, page_size: 100, max_pages: 10}
+  # Profiles with seniority "student" also search Ausbildung and Praktikum/Werkstudent offers.
+  arbeitsagentur: {enabled: true, veroeffentlicht_seit_days: null, page_size: 100, max_pages: 10, max_titles: null, detail_max_per_run: null}
   # JobSpy scraper, indeed only (linkedin is handled by sources.linkedin below;
   # jobspy.sites rejects "linkedin"). Indeed returns descriptions in search results.
-  jobspy: {enabled: true, sites: [indeed], results_wanted: 50, hours_old: 168, max_title_queries: 3, search_delay_s: 15, proxies: []}
+  jobspy: {enabled: true, sites: [indeed], results_wanted: 50, hours_old: 168, max_titles: 3, search_delay_s: 15, proxies: []}
   # Own LinkedIn guest-API source with 429 retry and per-posting description fetch.
   # detail_max_per_run caps description fetches per run; 429s do not burn attempts.
-  linkedin: {enabled: true, results_wanted: 50, hours_old: 168, max_title_queries: 3, detail_max_per_run: 100, proxies: []}
+  linkedin: {enabled: true, results_wanted: 50, hours_old: 168, max_titles: 3, search_delay_s: 15, detail_max_per_run: 100, proxies: []}
+  # ATS boards (Greenhouse/Lever/Personio) run only when their list is non-empty.
   # Greenhouse board tokens, e.g. n26 (https://boards-api.greenhouse.io/v1/boards/n26/jobs)
   greenhouse: {enabled: true, boards: []}
   # Lever company slugs; prefix "eu:" for api.eu.lever.co (hosted in the EU).
@@ -22,30 +35,30 @@ sources:
   # Personio subdomains of <x>.jobs.personio.de
   personio: {enabled: true, companies: []}
   # Land Baden-Württemberg career portal: every field, BW only, full stock each run
-  # (5 listings per API page, so max_pages 60 covers 300 listings).
-  karriere_bw: {enabled: true, max_pages: 60}
-  # stellenanzeigen.de (general portal, South German regional newspapers). The site
-  # ignores location parameters, so results are kept when the city is a profile
-  # location or listed in cities. Cloudflare-protected: set enabled: false if it blocks.
-  stellenanzeigen: {enabled: true, max_title_queries: 3, max_pages: 3, search_delay_s: 5, detail_max_per_run: 40, cities: [Stuttgart, Pforzheim, Ludwigsburg, Esslingen, Böblingen, Sindelfingen, Leonberg, Waiblingen, Fellbach, Kornwestheim, Mühlacker, Calw, Karlsruhe, Heilbronn, Tübingen, Reutlingen]}
-  # Xing jobs through FlareSolverr (solves Cloudflare). Needs a running FlareSolverr;
-  # env FLARESOLVERR_URL overrides flaresolverr_url (use host.docker.internal in Docker).
-  xing: {enabled: true, flaresolverr_url: "http://localhost:8191", max_title_queries: 3, max_pages: 3, search_delay_s: 3, detail_max_per_run: 40}
+  # (5 listings per API page, so max_pages 60 covers 300 listings). Regional source:
+  # off by default; postings outside the profile's search area are dropped.
+  karriere_bw: {enabled: false, max_pages: 60, detail_max_per_run: null}
+  # stellenanzeigen.de (general portal, strong in South Germany). The site ignores
+  # location parameters, so results are filtered by the profile's search area.
+  # Cloudflare-protected: set enabled: false if it blocks.
+  stellenanzeigen: {enabled: true, max_titles: 3, max_pages: 3, search_delay_s: 5, detail_max_per_run: 40}
+  # Xing jobs through FlareSolverr (solves Cloudflare). Needs a running FlareSolverr at
+  # FLARESOLVERR_URL (.env; default http://localhost:8191, docker compose sets it).
+  xing: {enabled: true, max_titles: 3, max_pages: 3, search_delay_s: 3, detail_max_per_run: 40}
 
 # A posting not seen again for this many days marks its job 'gone'.
 # Scraper postings use the longer window (portals re-list slowly).
 ghost: {gone_after_days: 7, scraper_gone_after_days: 45}
 
-# All LLM assessments run through the OpenAI-compatible endpoint below; every
-# active, unblocked job with a description is a candidate (no keyword gate).
-# LLM access through a custom OpenAI-compatible endpoint (env vars
-# LLM_BASE_URL / LLM_API_KEY / LLM_MODEL in .env).
+# LLM assessments run through an OpenAI-compatible endpoint (LLM_BASE_URL / LLM_API_KEY /
+# LLM_MODEL in .env); every active, unblocked job with a description is a candidate.
+# Rule: .env holds secrets and service endpoints, this file holds behaviour.
 llm:
   enabled: true
   concurrency: 2
   # 0 = skip LLM assessment in scheduled/CLI runs; null = no cap
   max_jobs_per_run: 50
-  # Upper bound for the web UI "Assess all" button; null = no limit; 0 disables the
+  # Upper bound for "Assess all" (web UI and `assess-all`); null = no limit; 0 disables the
   # batch entirely. Worst-case wall time per run: ~max_jobs_per_run/concurrency
   # jobs x 2 parse attempts x 3 SDK attempts x timeout_s (a hung-but-accepting
   # endpoint can occupy a run for hours; lower timeout_s if that matters).
@@ -61,13 +74,17 @@ llm:
   #   "low"/"medium"/"high": enable_thinking true + thinking_budget
   #     (low=1024, medium=4096, high=0/unlimited; approximate, some servers
   #     ignore thinking_budget)
-  #   any other value (e.g. "xhigh"): enable_thinking true, server picks budget
-  # enable_thinking (bool) overrides thinking_level when set.
+  #   any other value (e.g. "on", "xhigh"): enable_thinking true, server picks budget
+  #   YAML booleans (on/off/true/false) map to "on"/"off".
   # Think blocks are stripped from replies either way.
   thinking_level: null
-  enable_thinking: null
   # Passed through as `extra_body` to chat.completions.create.
   extra_body: {}
 
 # Discord notifications for new jobs at or above min_score.
 notify: {min_score: 75, max_per_run: 20}
+
+# kununu employer score + LLM salary estimate for LLM-rated jobs with a score above
+# score_above. Needs FlareSolverr (FLARESOLVERR_URL, same as xing): kununu sits behind an
+# AWS WAF challenge. Company lookups are cached for refresh_days; salary estimates need the LLM.
+kununu: {enabled: true, score_above: 50, max_companies_per_run: 20, max_estimates_per_run: 50, refresh_days: 30, request_delay_s: 3}

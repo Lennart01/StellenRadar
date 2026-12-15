@@ -20,7 +20,7 @@
     <input type="text" name="wo" placeholder="e.g. Berlin" value="{{ last_wo or '' }}">
   </label>
   <label>Radius (km)
-    <input type="number" name="umkreis_km" min="5" max="200" value="{{ last_umkreis_km or 50 }}" style="width:7rem">
+    <input type="number" name="umkreis_km" min="1" max="200" value="{{ last_umkreis_km or 50 }}" style="width:7rem">
   </label>
   <button type="submit" {% if not llm_configured %}disabled{% endif %}>Draft profile from CV</button>
 </form>

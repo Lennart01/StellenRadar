@@ -45,8 +45,8 @@ requires = ["uv_build>=0.10.9,<0.11.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-# defaults/*.yaml must ship in the wheel
-source-include = ["src/stellenradar/defaults/*.yaml"]
+# defaults/*.yaml and the gazetteer must ship in the wheel
+source-include = ["src/stellenradar/defaults/*.yaml", "src/stellenradar/defaults/*.tsv.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

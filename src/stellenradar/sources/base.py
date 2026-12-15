@@ -1,9 +1,8 @@
-"""Source adapters: protocol, HTTP client factory, Germany filter."""
+"""Source adapters: protocol, HTTP client factory, shared helpers."""
 
 from __future__ import annotations
 
 import random
-import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -13,28 +12,9 @@ from typing import Protocol
 import httpx
 
 from ..config import AppConfig, Settings
+from ..geo import SearchArea
 from ..models import MAX_DESC_ATTEMPTS, Posting, SourceKind
-from ..normalize import norm_city
 from ..profile import Profile
-
-GERMAN_CITIES = (
-    "berlin", "hamburg", "münchen", "munich", "köln", "cologne", "frankfurt", "stuttgart",
-    "düsseldorf", "leipzig", "dortmund", "essen", "bremen", "dresden", "hannover",
-    "nürnberg", "nuremberg", "karlsruhe", "mannheim", "bonn", "münster", "aachen",
-    "freiburg", "heidelberg", "potsdam", "augsburg", "wiesbaden", "kiel", "mainz", "regensburg",
-    # second tier: without these, ATS postings in these cities were silently dropped
-    "tübingen", "ulm", "heilbronn", "pforzheim", "konstanz", "ingolstadt", "würzburg",
-    "offenburg", "baden-baden", "rastatt", "reutlingen", "erlangen", "salzgitter", "wolfsburg",
-    "rosenheim", "landshut", "görlitz", "zwickau", "chemnitz", "jena", "erfurt", "göttingen",
-    "coburg", "bayreuth", "bamberg", "ansbach", "schweinfurt", "aschaffenburg", "worms",
-    "speyer", "kaiserslautern", "trier", "koblenz", "siegen", "marburg", "giessen", "fulda",
-    "kassel", "hamm", "bochum", "dortmund", "lübeck", "rostock", "schwerin", "greifswald",
-    "cottbus", "erfurth", "weimar", "dessau", "halle", "magdeburg", "prenzlau", "angermünde",
-    "neustrelitz", "demmin", "stargard", "greiz", "hoyerswerda", "bauzan", "bernburg",
-    "naumburg",
-)
-
-_GERMANY_WORDS = re.compile(r"\b(germany|deutschland|emea)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -46,26 +26,66 @@ class SourceReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False  # crawl stopped at max_pages with more results pending
+    # Live progress for the Runs page (set by the pipeline when it reports this
+    # source's fetch); optional because adapters are constructed in tests.
+    progress_run_id: int | None = None
+    progress_step: str = "fetch"
 
 
-def pending_detail_rows(conn: sqlite3.Connection, source: str, limit: int, report: SourceReport) -> list[sqlite3.Row]:
+class AreaFilter:
+    """Fetch-time search-area filter for sources whose site ignores location.
+
+    Drops a posting only when the area rule says it is outside (geo.SearchArea);
+    unknown locations pass, except on global boards (`strict`, ATS sources), where
+    an unknown place needs a Germany or remote word. `finish()` reports the drops.
+    """
+
+    def __init__(self, profile: Profile, report: SourceReport, label: str, *, strict: bool = False) -> None:
+        self._area = SearchArea.from_profile(profile)
+        self._report = report
+        self._label = label
+        self._strict = strict
+        self.skipped = 0
+
+    def keep(self, posting: Posting) -> bool:
+        location = posting.location_raw or posting.city
+        if self._area.contains(location, posting.remote, strict=self._strict) is False:
+            self.skipped += 1
+            return False
+        return True
+
+    def finish(self) -> None:
+        if self.skipped:
+            self._report.warnings.append(f"{self._label}: {self.skipped} postings outside the search area skipped")
+
+
+def pending_detail_rows(
+    conn: sqlite3.Connection, source: str, limit: int | None, report: SourceReport
+) -> list[sqlite3.Row]:
     """Active postings of `source` still missing a description, oldest first.
 
-    Appends a warning to `report` when more rows are pending than `limit` allows.
+    Jobs blocked as outside the search area are skipped: their description is not
+    needed. Appends a warning to `report` when more rows are pending than `limit`
+    allows (None: no limit).
     """
     where = (
         "FROM postings p JOIN jobs j ON j.id = p.job_id "
         "WHERE p.source = ? AND p.status = 'active' AND p.description = '' "
-        "AND p.desc_attempts < ? AND j.description = ''"
+        "AND p.desc_attempts < ? AND j.description = '' "
+        "AND j.blocked_reasons NOT LIKE '%\"outside_area\"%'"
     )
     rows = conn.execute(
         f"SELECT p.id, p.url, p.source_id {where} ORDER BY p.id ASC LIMIT ?",
-        (source, MAX_DESC_ATTEMPTS, limit),
+        (source, MAX_DESC_ATTEMPTS, -1 if limit is None else limit),
     ).fetchall()
     if rows:
         total = conn.execute(f"SELECT COUNT(*) {where}", (source, MAX_DESC_ATTEMPTS)).fetchone()[0]
         if total > len(rows):
             report.warnings.append(f"{source}: {total - len(rows)} more descriptions pending")
+    if report.progress_run_id is not None:
+        from .. import progress
+
+        progress.add_total(report.progress_run_id, report.progress_step, len(rows))
     return rows
 
 
@@ -120,23 +140,12 @@ def get_with_retry(client: httpx.Client, url: str, *, max_attempts: int = 4, **k
     return last_response
 
 
-def is_germany(location_raw: str, profile: Profile) -> bool:
-    """ATS Germany filter: keep postings located in (or remote from) Germany.
-
-    Exact city match after normalization (substring matching produced false
-    positives like "essen" inside "Messenger"); "Remote - US" is rejected
-    because it is not a German location; plain "Remote" is kept.
-    """
-    cities = {norm_city(c) for c in GERMAN_CITIES}
-    cities |= {norm_city(loc.wo) for loc in profile.locations if norm_city(loc.wo)}
-    parts = re.split(r"[,;/|]|\bor\b|\bund\b", location_raw, flags=re.IGNORECASE)
-    for part in parts:
-        normed = norm_city(part)
-        if normed and normed in cities:
-            return True
-    if _GERMANY_WORDS.search(location_raw):
-        return True
-    return location_raw.strip().casefold() == "remote"
+def cap_details(todo: list[Posting], limit: int | None, report: SourceReport, source: str) -> list[Posting]:
+    """The first `limit` postings of a detail-fetch queue (None: all), warning about the rest."""
+    if limit is not None and len(todo) > limit:
+        report.warnings.append(f"{source}: {len(todo) - limit} more descriptions pending")
+        return todo[:limit]
+    return todo
 
 
 def build_sources(
@@ -175,12 +184,12 @@ def build_sources(
     if cfg.sources.stellenanzeigen.enabled:
         sources.append(stellenanzeigen.StellenanzeigenSource(cfg.sources.stellenanzeigen))
     if cfg.sources.xing.enabled:
-        flaresolverr_url = settings.FLARESOLVERR_URL or cfg.sources.xing.flaresolverr_url
-        sources.append(xing.XingSource(cfg.sources.xing, flaresolverr_url))
-    if cfg.sources.greenhouse.enabled:
+        sources.append(xing.XingSource(cfg.sources.xing, settings.FLARESOLVERR_URL))
+    # ATS sources crawl a fixed list of boards: an empty list is nothing to crawl.
+    if cfg.sources.greenhouse.enabled and cfg.sources.greenhouse.boards:
         sources.append(greenhouse.GreenhouseSource(client, cfg.sources.greenhouse))
-    if cfg.sources.lever.enabled:
+    if cfg.sources.lever.enabled and cfg.sources.lever.companies:
         sources.append(lever.LeverSource(client, cfg.sources.lever))
-    if cfg.sources.personio.enabled:
+    if cfg.sources.personio.enabled and cfg.sources.personio.companies:
         sources.append(personio.PersonioSource(client, cfg.sources.personio))
     return sources

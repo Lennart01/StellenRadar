@@ -103,27 +103,31 @@ def test_extra_body_passthrough():
 
 
 @respx.mock
-def test_enable_thinking_true_sends_chat_template_kwargs():
+def test_thinking_level_yaml_booleans_map_to_on_off():
+    # YAML 1.1 reads `thinking_level: on` / `off` as booleans
     route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion(VALID)))
-    _client({"enable_thinking": True}).chat_json([{"role": "user", "content": "hi"}], Small)
-    body = json.loads(route.calls[0].request.content)
-    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+    for value, expected in ((True, True), (False, False)):
+        route.calls.clear()
+        cfg = AppConfig.model_validate({"llm": {"thinking_level": value}})  # validated like config.yaml
+        LLMClient(_settings(), cfg).chat_json([{"role": "user", "content": "hi"}], Small)
+        body = json.loads(route.calls[0].request.content)
+        assert body["chat_template_kwargs"] == {"enable_thinking": expected}
 
 
 @respx.mock
-def test_enable_thinking_null_sends_nothing():
+def test_thinking_level_null_sends_nothing():
     route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion(VALID)))
-    _client({"enable_thinking": None}).chat_json([{"role": "user", "content": "hi"}], Small)
+    _client({"thinking_level": None}).chat_json([{"role": "user", "content": "hi"}], Small)
     body = json.loads(route.calls[0].request.content)
     assert "chat_template_kwargs" not in body
 
 
 @respx.mock
-def test_enable_thinking_overrides_extra_body():
+def test_thinking_level_overrides_extra_body():
     route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion(VALID)))
     _client(
         {
-            "enable_thinking": True,
+            "thinking_level": "on",
             "extra_body": {"chat_template_kwargs": {"enable_thinking": False}, "top_k": 40},
         }
     ).chat_json([{"role": "user", "content": "hi"}], Small)
@@ -133,9 +137,9 @@ def test_enable_thinking_overrides_extra_body():
 
 
 @respx.mock
-def test_enable_thinking_applies_to_chat_text():
+def test_thinking_level_applies_to_chat_text():
     route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion("<think>hmm</think>hi")))
-    _client({"enable_thinking": True}).chat_text([{"role": "user", "content": "yo"}])
+    _client({"thinking_level": "on"}).chat_text([{"role": "user", "content": "yo"}])
     body = json.loads(route.calls[0].request.content)
     assert body["chat_template_kwargs"] == {"enable_thinking": True}
 
@@ -157,16 +161,6 @@ def test_thinking_level_low_medium_high_budgets():
         _client({"thinking_level": level}).chat_json([{"role": "user", "content": "hi"}], Small)
         body = json.loads(route.calls[0].request.content)
         assert body["chat_template_kwargs"] == {"enable_thinking": True, "thinking_budget": budget}
-
-
-@respx.mock
-def test_enable_thinking_overrides_thinking_level():
-    route = respx.post(CHAT_URL).mock(return_value=httpx.Response(200, json=_completion(VALID)))
-    _client({"thinking_level": "high", "enable_thinking": False}).chat_json(
-        [{"role": "user", "content": "hi"}], Small
-    )
-    body = json.loads(route.calls[0].request.content)
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 @respx.mock

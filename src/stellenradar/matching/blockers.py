@@ -5,20 +5,36 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from ..normalize import norm_company
+from ..geo import SearchArea
+from ..models import MIN_DESCRIPTION_CHARS
+from ..normalize import norm_company, norm_title
 from ..profile import Profile
 
+# Staffing agencies across all fields. Users add more through profile.exclude_companies.
 STAFFING_AGENCIES = (
     "randstad", "adecco", "manpower", "persona service", "orizon", "hays", "gulp",
     "amadeus fire", "brunel", "dis ag", "tempton", "arwa", "piening", "timepartner",
     "academic work", "experis", "akkodis", "modis", "ferchau", "bindan", "jobactive",
-    "start people",
+    "start people", "dekra arbeit", "trenkwalder", "i.k. hofmann", "hofmann personal",
+    "zag personal", "gi group", "tempo-team", "office people", "jobs in time", "avanti personal",
+    "unique personalservice", "actief", "franz & wach",
 )
 
 # both stems: the service (Personaldienstleistung/en) AND the provider (Personaldienstleister),
 # the term staffing ads actually use for themselves; \w* covers the compounds/inflections of both.
+# "für unseren Kunden" (accusative singular: for our client) is staffing wording; the plural
+# "für unsere Kunden" (for our customers) is how every service company describes its work.
 _ZEITARBEIT_DESC = re.compile(
-    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|personaldienstleister\w*|im auftrag unseres kunden|für unsere(?:e)?n? kunde[n]?\b|für unsere kunde[n]?\b)"
+    r"(?i)\b(arbeitnehmerüberlassung|zeitarbeit\w*|personaldienstleistung\w*|personaldienstleister\w*"
+    r"|im auftrag unseres kunden|für unseren kunden\b)"
+)
+
+# Managerial units whose -leiter/-leitung is a lead role. Other compounds (Projekt-, Bau-,
+# Filial-, Schichtleiter …) are ordinary job titles in many fields; the LLM judges those.
+_LEAD_UNITS = (
+    r"team|abteilungs?|bereichs?|gruppen?|fachgruppen?|referats?|amts?|fachbereichs?|sachgebiets?"
+    r"|dienststellen?|standort|niederlassungs?|geschäftsbereichs?|geschaeftsbereichs?"
+    r"|betriebs?|pflegedienst|kita|schul"
 )
 
 # seniority classification, in this order; first match wins.
@@ -31,18 +47,36 @@ _SENIORITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"|\bbachelorand\b|\bmasterand\b|\bstudent(en)?\b|\bstudents\b"
         )),
     ("lead", re.compile(
-            r"\blead\b|\bprincipal\b|\bstaff\b|\bhead of\b|\bleiter\b|\bleiter(in)?\b"
-            r"|\b(?!(?:ein|ab|an|um|zu|weiter|rohr|strom|über|ueber|wasser|gas|fern|durch)leitung\b)\w*leitung\b"
-            # compounds: teamleiter, projektleiter, abteilungsleiter, … (word-bounded lead words
-            # missed them; "tourleiter" stays out via the lookahead). \w* covers the inflections
-            # (teamleiterin, teamleiterin(nen)); the lookahead anchors at the word end.
-            r"|\b(?!(?:tour|fern|sehe|berg|bach|tal|dorf|sturz)leiter\w*)\w*leiter\w*"
+            r"\blead\b|\bteamlead\w*|\bprincipal\b|\bhead of\b|\bleiter(in|innen)?\b|\bleitung\b"
+            rf"|\b(?:{_LEAD_UNITS})(?:leiter\w*|leitung\w*)"
         )),
     ("senior", re.compile(r"\bsenior\b|\bseniorin\b|\bsr\b(?!\.)|\berfahr\w*\b")),
     ("junior", re.compile(r"\bjunior\b|\bjuniorin\b|\bjr\b|\beinsteiger\b|\bgraduate\b|\btrainee\b|\babsolvent(in)?\b")),
 ]
 
 LANG_ORDER = {"none": 0, "A1": 1, "A2": 2, "B1": 3, "B2": 4, "C1": 5, "C2": 6, "native": 7}
+
+
+def _col(job: sqlite3.Row, key: str) -> object:
+    """A column of the job row, None when the query did not select it."""
+    try:
+        return job[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def _asked_for(title_norm: str, classes: set[str], profile: Profile) -> bool:
+    """The job title contains a target title that carries the same seniority signal.
+
+    "Teamleiter Logistik" as a target title means the user wants that lead role even
+    with seniority [mid, senior]; a plain "Python Entwickler" target does not exempt
+    "Werkstudent Python Entwickler".
+    """
+    for t in profile.target_titles:
+        nt = norm_title(re.sub(r"\s*\([^)]*\)", "", t))
+        if nt and nt in title_norm and classes & _classify_seniority(nt)[0]:
+            return True
+    return False
 
 
 _AGENCY_RE = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(a) for a in STAFFING_AGENCIES) + r")(?!\w)")
@@ -74,8 +108,12 @@ def _classify_seniority(title_norm: str) -> tuple[set[str], bool]:
     return set(), False
 
 
-def pre_blockers(job: sqlite3.Row, profile: Profile) -> list[str]:
-    """Blockers computable without the LLM. Each returns a reason string."""
+def pre_blockers(job: sqlite3.Row, profile: Profile, area: SearchArea | None = None) -> list[str]:
+    """Blockers computable without the LLM. Each returns a reason string.
+
+    `area` is the profile's search area (built from the profile when None); the job
+    location comes from the `locations_raw` column (rescore selects it) or `city`.
+    """
     reasons: list[str] = []
     title_norm = job["title_norm"]
     company_norm = job["company_norm"]
@@ -87,13 +125,25 @@ def pre_blockers(job: sqlite3.Row, profile: Profile) -> list[str]:
     ):
         reasons.append("zeitarbeit")
 
-    # seniority
+    # seniority (a title that contains one of the user's target titles is what they asked for)
     classes, matched = _classify_seniority(title_norm)
-    if matched and not (classes & set(profile.seniority)):
+    if matched and not (classes & set(profile.seniority)) and not _asked_for(title_norm, classes, profile):
         reasons.append(f"seniority:{min(classes)}")
 
-    # must_have (only with a substantial description)
-    if len(description) >= 300:
+    # search area (one rule for every source; an unknown location never blocks)
+    remote = _col(job, "remote")
+    location = str(_col(job, "locations_raw") or _col(job, "city") or "")
+    if location or remote == 1:
+        area = area or SearchArea.from_profile(profile)
+        if area.contains(location, True if remote == 1 else None) is False:
+            reasons.append("outside_area")
+
+    # remote_only: the posting itself says there is no home office
+    if profile.remote == "remote_only" and remote == 0:
+        reasons.append("not_remote")
+
+    # must_have (only with a description long enough to be assessed at all)
+    if len(description) >= MIN_DESCRIPTION_CHARS:
         haystack = f"{title_norm}\n{description}".casefold()
         for item in profile.must_have:
             alternatives = item if isinstance(item, list) else [item]

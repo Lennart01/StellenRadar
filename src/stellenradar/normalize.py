@@ -89,14 +89,16 @@ _CITY_ALIASES = {
     "frankfurt am main": "frankfurt",
     "frankfurt a.m.": "frankfurt",
     "halle (saale)": "halle",
+    "coblenz": "koblenz",
+    "brunswick": "braunschweig",
 }
 # Parentheticals that name a state/region, not part of the city name
-# ("Karlsruhe (Baden)", "München (Oberbayern)"). Qualifiers that distinguish
-# a different city ("Frankfurt (Oder)") are NOT in this list and must survive.
+# ("Karlsruhe (Baden)", "München (Oberbayern)", "Oldenburg (Oldb)"). Qualifiers that
+# distinguish a different city ("Frankfurt (Oder)") are NOT in this list and must survive.
+# Entries are transliterated (ä -> ae, …): norm_city transliterates before the lookup.
 _REGION_WORDS = frozenset(
     {
         "baden",
-        "baden-württemberg",
         "baden-wuerttemberg",
         "bayern",
         "oberbayern",
@@ -123,10 +125,25 @@ _REGION_WORDS = frozenset(
         "saxony-anhalt",
         "schleswig",
         "schleswig-holstein",
-        "thüringen",
         "thuringen",
         "thueringen",
         "wuerttemberg",
+        "oldb",
+        "oldb.",
+        "westf",
+        "westf.",
+        "westfalen",
+        "opf",
+        "opf.",
+        "ofr",
+        "ofr.",
+        "rhld",
+        "rhld.",
+        "rheinland",
+        "holst",
+        "holst.",
+        "hess",
+        "hess.",
     }
 )
 _REGION_PAREN = re.compile(r"\s*\(([^)]*)\)\s*$")

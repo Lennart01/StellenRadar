@@ -1,16 +1,24 @@
-# StellenRadar applicant profile (loaded from <data_dir>/profile.yaml by config.py).
-# Generate with: stellenradar profile init --cv path/to/cv.pdf [--force]
-name: ""
-cv_path: cv.md                 # relative to data dir; plain text/markdown extracted CV
-target_titles: []              # e.g. ["Python Entwickler", "Backend Engineer"]
-seniority: [mid, senior]       # subset of student|junior|mid|senior|lead
+# StellenRadar applicant profile (loaded from <data_dir>/profile.yaml by profile.py).
+# Generate with: stellenradar profile init --cv path/to/cv.pdf [--wo CITY] [--umkreis-km N]
+# Nothing in this file is used until you fill it in: an empty target_titles (or locations,
+# unless remote is remote_only) means no searches run (the run fails loudly instead).
+# Unknown keys are an error, so a typo cannot silently disable a setting.
+name: ""                       # free text; not used by any source or matcher
+cv_path: cv.md                 # relative to the data dir; plain text/markdown extracted CV
+target_titles: []              # your job titles as job ads name them, e.g. ["Pflegefachkraft", "Backend Engineer"]
+                               # sources search the first `max_titles` of them (config.yaml; BA: all)
+seniority: [mid, senior]       # subset of student|junior|mid|senior|lead; "student" also searches
+                               # Ausbildung/Praktikum/Werkstudent offers. A title that contains one of
+                               # your target_titles is never blocked for its seniority wording.
 must_have: []                  # each item: string or list of alternatives; ALL items required, alternatives OR'd
 nice_to_have: []
 exclude_title_keywords: []
-exclude_companies: []
+exclude_companies: []          # also extends the built-in staffing-agency list
 block_zeitarbeit: true
 min_salary_eur: null           # yearly; blocks only when the salary CEILING is known and below it (a known floor never blocks: open-ended tops are common)
-remote: any                    # any | remote_only
+remote: any                    # any | remote_only (remote_only adds Germany-wide remote searches)
 languages: {german: C1, english: C1}   # A1..C2 | native
-locations:                      # each location is combined with every target_title (BA) or the first `max_title_queries` titles (scrapers)
-  - {wo: Berlin, umkreis_km: 50}
+locations: []                  # your search area: jobs within umkreis_km (1-200) of any location are kept
+                               # by every source, remote jobs anywhere in Germany too; jobs whose location
+                               # is unknown are kept. Each location is searched with every title.
+                               # e.g. - {wo: Berlin, umkreis_km: 50}
