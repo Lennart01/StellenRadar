@@ -25,6 +25,8 @@ STATES = (PENDING, RUNNING, DONE, FAILED, SKIPPED)
 # The fixed phase order of one run (pipeline.run_once). A step with no real
 # denominator (the ghost pass) reports None and renders without a fraction.
 PHASES = ("fetch", "descriptions", "ghost", "assess", "kununu", "salary", "notify")
+# The user-selectable subset of PHASES (the ghost pass rides along with "fetch").
+STAGES = tuple(p for p in PHASES if p != "ghost")
 
 
 @dataclass

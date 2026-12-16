@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -400,3 +403,115 @@ def test_startup_rescores_after_an_orphaned_run(tmp_path: Path, monkeypatch) -> 
     assert "excluded_title:Leitung" in row["blocked_reasons"]
     assert row["keyword_score"] is not None
     assert run["status"] == "failed"
+
+
+# --- kununu token ------------------------------------------------------------
+
+HX = {"HX-Request": "true"}
+KUNUNU_TOKEN = "11111111-2222-3333-4444-555555555555:AAAA+/=:BBBB+/="
+
+
+def test_kununu_token_is_verified_then_saved(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("stellenradar.kununu.check_token", lambda token: True)
+    resp = client.post("/kununu/token", data={"token": f"a=b; aws-waf-token={KUNUNU_TOKEN}; c=d"}, headers=HX)
+    assert resp.status_code == 200
+    assert "Token saved and verified." in resp.text
+    assert KUNUNU_TOKEN not in resp.text  # never echoed back
+    assert json.loads((tmp_path / "kununu_token.json").read_text())["token"] == KUNUNU_TOKEN
+
+
+def test_kununu_token_rejected_by_kununu_is_not_saved(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("stellenradar.kununu.check_token", lambda token: False)
+    resp = client.post("/kununu/token", data={"token": KUNUNU_TOKEN}, headers=HX)
+    assert "kununu still challenges this token" in resp.text
+    assert not (tmp_path / "kununu_token.json").exists()
+
+
+def test_kununu_token_garbage_is_not_checked(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    def boom(token):
+        raise AssertionError("must not be called")
+
+    monkeypatch.setattr("stellenradar.kununu.check_token", boom)
+    resp = client.post("/kununu/token", data={"token": "hello"}, headers=HX)
+    assert "No aws-waf-token found" in resp.text
+    assert not (tmp_path / "kununu_token.json").exists()
+
+
+def test_kununu_prompt_answer_releases_the_waiting_run(client: TestClient, monkeypatch) -> None:
+    from stellenradar import kununu
+
+    monkeypatch.setattr("stellenradar.kununu.check_token", lambda token: True)
+    got: list[str | None] = []
+    thread = threading.Thread(target=lambda: got.append(kununu.PROMPT.ask("no kununu token saved", 5)))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while kununu.PROMPT.pending() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    try:
+        assert client.get("/kununu/prompt").text == ""  # not an HTMX request
+        prompt = client.get("/kununu/prompt", headers=HX)
+        assert "Skip kununu this run" in prompt.text and "no kununu token saved" in prompt.text
+        resp = client.post("/kununu/token", data={"token": KUNUNU_TOKEN}, headers=HX)
+        assert "the waiting run continues" in resp.text
+    finally:
+        kununu.PROMPT.answer(None)
+        thread.join(5)
+    assert got == [KUNUNU_TOKEN]
+    assert client.get("/kununu/prompt", headers=HX).text == ""
+
+
+def test_kununu_skip_releases_the_waiting_run_without_a_token(client: TestClient) -> None:
+    from stellenradar import kununu
+
+    got: list[str | None] = ["unset"]
+    thread = threading.Thread(target=lambda: got.__setitem__(0, kununu.PROMPT.ask("r", 5)))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while kununu.PROMPT.pending() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    try:
+        assert client.post("/kununu/skip", headers=HX).text == ""
+    finally:
+        kununu.PROMPT.answer(None)
+        thread.join(5)
+    assert got == [None]
+
+
+def test_runs_page_shows_the_kununu_token_section(client: TestClient) -> None:
+    resp = client.get("/runs")
+    assert "No token saved" in resp.text and 'id="kununu-prompt"' in resp.text
+
+
+def test_run_now_passes_the_selected_stages(client: TestClient, monkeypatch) -> None:
+    from stellenradar.web import app as web_app
+
+    kwargs: dict = {}
+    called = threading.Event()
+
+    def spy(*_args, **kw) -> None:
+        kwargs.update(kw)
+        called.set()
+
+    monkeypatch.setattr(web_app, "run_once", spy)
+    resp = client.post("/runs", data={"stages": ["", "kununu", "salary", "bogus"]})
+    assert resp.status_code == 200
+    assert called.wait(5)
+    assert kwargs["stages"] == {"kununu", "salary"}
+
+
+def test_run_now_with_no_stage_selected_starts_nothing(client: TestClient) -> None:
+    resp = client.post("/runs", data={"stages": [""]})
+    assert resp.status_code == 200
+    assert "Select at least one job" in resp.text
+    conn = _conn(client)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_runs_page_offers_one_checkbox_per_stage(client: TestClient) -> None:
+    resp = client.get("/runs")
+    assert resp.status_code == 200
+    for stage in ("fetch", "descriptions", "assess", "kununu", "salary", "notify"):
+        assert f'name="stages" value="{stage}"' in resp.text

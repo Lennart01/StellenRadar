@@ -420,11 +420,25 @@ def _flare_error() -> httpx.Response:
     return httpx.Response(500, json={"status": "error", "message": "Error solving the challenge. Timeout"})
 
 
-@respx.mock
-def test_xing_maps_native_cards_and_skips_external(monkeypatch):
+class _RaisingSession:
+    def get(self, url, params=None, timeout=None):
+        raise RuntimeError("connection reset")
+
+    def close(self):
+        pass
+
+
+def _xing(monkeypatch, session, **cfg) -> XingSource:
+    """Xing source whose direct requests go to the fake `session`."""
     monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
-    route = respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_search.html")))
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = XingSource(XingCfg(**cfg), "http://localhost:8191")
+    src._new_session = lambda: session
+    return src
+
+
+def test_xing_maps_native_cards_and_skips_external(monkeypatch):
+    session = _FakeSession([(200, _load("xing_search.html"))])
+    src = _xing(monkeypatch, session)
     postings = list(src.fetch(XING_PROFILE))
     assert [p.source_id for p in postings] == ["xing-159110187", "xing-159057200"]
     first, second = postings
@@ -437,30 +451,45 @@ def test_xing_maps_native_cards_and_skips_external(monkeypatch):
     assert src.report.fetched == 3 and src.report.yielded == 2
     assert "xing: 1 external partner cards skipped" in src.report.warnings
     assert src.report.errors == []
-    # one request (3 cards < 20 per page ends paging), asking FlareSolverr for the search URL
-    assert route.call_count == 1
-    body = json.loads(route.calls[0].request.content)
-    assert body["cmd"] == "request.get"
-    assert body["url"] == "https://www.xing.com/jobs/search?keywords=Redakteur&location=Stuttgart&radius=50&page=1"
+    # one request (3 cards < 20 per page ends paging), direct, no FlareSolverr
+    assert len(session.calls) == 1
+    assert session.calls[0][0] == "https://www.xing.com/jobs/search?keywords=Redakteur&location=Stuttgart&radius=50&page=1"
+
+
+CHALLENGE_PAGE = "<html><head><title>Just a moment...</title></head></html>"
 
 
 @respx.mock
-def test_xing_flaresolverr_error_yields_nothing_and_one_error():
+def test_xing_cloudflare_challenge_falls_back_to_flaresolverr(monkeypatch):
+    page = "".join(_xing_card(i) for i in range(20))
+    route = respx.post(FLARE_URL).mock(return_value=_flare_ok(page))
+    session = _FakeSession([(403, CHALLENGE_PAGE)])
+    src = _xing(monkeypatch, session, max_pages=2)
+    postings = list(src.fetch(XING_PROFILE))
+    assert len(postings) == 20
+    assert "xing: Cloudflare challenge on direct request; using FlareSolverr" in src.report.warnings
+    assert src.report.warnings.count("xing: Cloudflare challenge on direct request; using FlareSolverr") == 1
+    # page 1 was tried direct once; page 2 went straight to FlareSolverr
+    assert len(session.calls) == 1
+    assert route.call_count == 2
+    assert json.loads(route.calls[1].request.content)["url"].endswith("&page=2")
+    assert src.report.errors == []
+
+
+@respx.mock
+def test_xing_flaresolverr_error_after_direct_challenge_yields_nothing_and_one_error(monkeypatch):
     respx.post(FLARE_URL).mock(return_value=_flare_error())
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, CHALLENGE_PAGE)]))
     assert list(src.fetch(XING_PROFILE)) == []
     assert len(src.report.errors) == 1
     assert src.report.errors[0].startswith("xing: flaresolverr ")
 
 
-@respx.mock
-def test_xing_target_http_error_is_a_failure():
-    respx.post(FLARE_URL).mock(
-        return_value=httpx.Response(200, json={"status": "ok", "solution": {"status": 403, "response": "x"}})
-    )
-    src = XingSource(XingCfg(), "http://localhost:8191")
+def test_xing_target_http_error_is_a_failure(monkeypatch):
+    src = _xing(monkeypatch, _FakeSession([(500, "x")]))
     assert list(src.fetch(XING_PROFILE)) == []
     assert len(src.report.errors) == 1
+    assert src.report.errors[0].startswith("xing: HTTP 500 for ")
 
 
 def _seed_xing(conn, now) -> int:
@@ -480,11 +509,9 @@ def _seed_xing(conn, now) -> int:
     return conn.execute("SELECT id FROM postings").fetchone()[0]
 
 
-@respx.mock
-def test_xing_enrich_pending_writes_description_and_posted_at(conn, now):
+def test_xing_enrich_pending_writes_description_and_posted_at(conn, now, monkeypatch):
     posting_id = _seed_xing(conn, now)
-    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, _load("xing_detail.html"))]))
     src.enrich_pending(conn, now)
     row = conn.execute("SELECT description, posted_at FROM postings WHERE id = ?", (posting_id,)).fetchone()
     assert len(row["description"]) > 200 and "Verstärke unser Team" in row["description"]
@@ -492,16 +519,13 @@ def test_xing_enrich_pending_writes_description_and_posted_at(conn, now):
     assert conn.execute("SELECT description FROM jobs").fetchone()[0] == row["description"]
 
 
-@respx.mock
-def test_xing_enrich_flaresolverr_failure_does_not_burn_attempts_but_missing_json_ld_does(conn, now):
+def test_xing_enrich_request_failure_does_not_burn_attempts_but_missing_json_ld_does(conn, now, monkeypatch):
     posting_id = _seed_xing(conn, now)
-    route = respx.post(FLARE_URL).mock(return_value=_flare_error())
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = _xing(monkeypatch, _RaisingSession())
     src.enrich_pending(conn, now)
     attempts = "SELECT desc_attempts FROM postings WHERE id = ?"
     assert conn.execute(attempts, (posting_id,)).fetchone()[0] == 0
-    route.mock(return_value=_flare_ok("<html><body>no json-ld</body></html>"))
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, "<html><body>no json-ld</body></html>")]))
     src.enrich_pending(conn, now)
     assert conn.execute(attempts, (posting_id,)).fetchone()[0] == 1
 
@@ -530,14 +554,11 @@ def _seed_xing_batch(conn, now, count: int) -> list[int]:
     return ids
 
 
-@respx.mock
 def test_xing_enrich_pending_processes_oldest_first(conn, now, monkeypatch):
     # Regression: ordering by first_seen_at DESC, id DESC starved the oldest
     # postings whenever one batch exceeded detail_max_per_run.
-    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
     ids = _seed_xing_batch(conn, now, 5)
-    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
-    src = XingSource(XingCfg(detail_max_per_run=2), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, _load("xing_detail.html"))]), detail_max_per_run=2)
     src.enrich_pending(conn, now)
     filled = {
         row["id"]
@@ -548,17 +569,14 @@ def test_xing_enrich_pending_processes_oldest_first(conn, now, monkeypatch):
     assert any("3 more descriptions pending" in w for w in src.report.warnings)
 
 
-@respx.mock
-def test_xing_enrich_pending_flaresolverr_failure_records_error(conn, now, monkeypatch):
+def test_xing_enrich_pending_request_failure_records_error(conn, now, monkeypatch):
     # A detail fetch that fails must surface as an error (it used to vanish),
     # but must not burn desc_attempts.
-    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
     posting_id = _seed_xing(conn, now)
-    respx.post(FLARE_URL).mock(return_value=_flare_error())
-    src = XingSource(XingCfg(), "http://localhost:8191")
+    src = _xing(monkeypatch, _RaisingSession())
     src.enrich_pending(conn, now)
     assert conn.execute("SELECT desc_attempts FROM postings WHERE id = ?", (posting_id,)).fetchone()[0] == 0
-    assert any(e.startswith("xing: flaresolverr ") for e in src.report.errors)
+    assert any(e.startswith("xing: ") for e in src.report.errors)
 
 
 def test_xing_location_suffix_is_stripped_even_for_negative_counts():
@@ -656,12 +674,9 @@ def _xing_card(i: int) -> str:
     )
 
 
-@respx.mock
 def test_xing_full_last_page_marks_crawl_truncated(monkeypatch):
-    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
     page = "".join(_xing_card(i) for i in range(20))
-    respx.post(FLARE_URL).mock(return_value=_flare_ok(page))
-    src = XingSource(XingCfg(max_pages=1), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, page)]), max_pages=1)
     postings = list(src.fetch(XING_PROFILE))
     assert len(postings) == 20
     assert src.report.truncated is True
@@ -669,11 +684,8 @@ def test_xing_full_last_page_marks_crawl_truncated(monkeypatch):
     assert postings[0].title == "R&D Redakteur"
 
 
-@respx.mock
 def test_xing_short_page_is_not_truncated(monkeypatch):
-    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
-    respx.post(FLARE_URL).mock(return_value=_flare_ok(_xing_card(1)))
-    src = XingSource(XingCfg(max_pages=1), "http://localhost:8191")
+    src = _xing(monkeypatch, _FakeSession([(200, _xing_card(1))]), max_pages=1)
     list(src.fetch(XING_PROFILE))
     assert src.report.truncated is False
 
@@ -686,11 +698,9 @@ def test_xing_title_is_not_double_unescaped():
     assert cards[0].title == "R&amp;D Redakteur"
 
 
-@respx.mock
-def test_xing_enrich_sets_job_first_posted_at(conn, now):
+def test_xing_enrich_sets_job_first_posted_at(conn, now, monkeypatch):
     _seed_xing(conn, now)
-    respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_detail.html")))
-    XingSource(XingCfg(), "http://localhost:8191").enrich_pending(conn, now)
+    _xing(monkeypatch, _FakeSession([(200, _load("xing_detail.html"))])).enrich_pending(conn, now)
     assert conn.execute("SELECT first_posted_at FROM jobs").fetchone()[0] == "2026-12-06"
 
 
@@ -754,14 +764,11 @@ def test_ba_stop_condition_counts_each_search_on_its_own():
     ]
 
 
-@respx.mock
 def test_xing_remote_only_uses_the_remote_filter(monkeypatch):
-    monkeypatch.setattr("stellenradar.sources.xing.time.sleep", lambda *_: None)
-    route = respx.post(FLARE_URL).mock(return_value=_flare_ok(_load("xing_search.html")))
+    session = _FakeSession([(200, _load("xing_search.html"))])
     profile = Profile(target_titles=["Redakteur"], remote="remote_only")
-    postings = list(XingSource(XingCfg(), "http://localhost:8191").fetch(profile))
-    body = json.loads(route.calls[0].request.content)
-    assert body["url"] == (
+    postings = list(_xing(monkeypatch, session).fetch(profile))
+    assert session.calls[0][0] == (
         "https://www.xing.com/jobs/search?keywords=Redakteur&location=Germany"
         "&remoteOption=FULL_REMOTE.050e26&page=1"
     )

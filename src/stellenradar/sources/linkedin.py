@@ -31,7 +31,8 @@ log = logging.getLogger(__name__)
 SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
 PAGE_SIZE = 10
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 8
+MAX_CONSECUTIVE_THROTTLED = 3
 RETRY_SLEEP = (1.5, 3.5)
 DETAIL_SLEEP = (1.5, 3.5)
 REMOTE_WORKPLACE = "2"  # f_WT: 1 on-site, 2 remote, 3 hybrid
@@ -45,6 +46,8 @@ class LinkedInSource:
         self._cfg = cfg
         self.report = SourceReport()
         self._blocked = False
+        self._throttle_streak = 0  # consecutive requests that stayed 429 through all attempts
+        self._throttled = False  # the last _get returned None because of 429 exhaustion
         self._proxy_cycle = itertools.cycle(cfg.proxies) if cfg.proxies else itertools.cycle([None])
 
     def _new_session(self):
@@ -62,7 +65,13 @@ class LinkedInSource:
         return {"http": proxy, "https": proxy}
 
     def _get(self, url: str, params: dict[str, object] | None = None) -> LiResponse | None:
-        """GET on a fresh session per attempt, short 429 retries. None when blocked or failed."""
+        """GET on a fresh session per attempt, short 429 retries. None when throttled or failed.
+
+        LinkedIn answers a random share of guest-API requests with 429, independent per
+        request, so one exhausted request is not a block: `_throttled` tells the caller.
+        Only MAX_CONSECUTIVE_THROTTLED exhausted requests in a row block the source.
+        """
+        self._throttled = False
         for attempt in range(1, MAX_ATTEMPTS + 1):
             session = self._new_session()
             try:
@@ -73,11 +82,18 @@ class LinkedInSource:
             finally:
                 session.close()
             if resp.status_code == 200:
+                self._throttle_streak = 0
                 return resp
             if resp.status_code == 429:
                 if attempt == MAX_ATTEMPTS:
-                    self.report.errors.append(f"429 after {MAX_ATTEMPTS} attempts; aborting linkedin for this run")
-                    self._blocked = True
+                    self._throttled = True
+                    self._throttle_streak += 1
+                    if self._throttle_streak >= MAX_CONSECUTIVE_THROTTLED:
+                        self.report.errors.append(
+                            f"429 on {MAX_CONSECUTIVE_THROTTLED} consecutive requests "
+                            f"({MAX_ATTEMPTS} attempts each); aborting linkedin for this run"
+                        )
+                        self._blocked = True
                     return None
                 time.sleep(random.uniform(*RETRY_SLEEP))
                 continue
@@ -88,6 +104,7 @@ class LinkedInSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         self._blocked = False
+        self._throttle_streak = 0
         seen_ids: set[str] = set()
         searches = effective_searches(profile, self._cfg.max_titles)
         for i, search in enumerate(searches):
@@ -107,6 +124,13 @@ class LinkedInSource:
                     break
                 resp = self._get(SEARCH_URL, dict(params, start=start))
                 if resp is None:
+                    if self._throttled and not self._blocked:
+                        # a crawl that skipped a page must not age out unseen postings
+                        self.report.truncated = True
+                        self.report.warnings.append(
+                            f"linkedin: page start={start} for '{search.was}' throttled "
+                            f"(429 x{MAX_ATTEMPTS}); search truncated"
+                        )
                     break
                 cards = self._parse_cards(resp.text)
                 self.report.fetched += len(cards)
@@ -175,8 +199,10 @@ class LinkedInSource:
         if not rows:
             return
         ok = 0
+        throttled = 0
         blocked_before = self._blocked
         self._blocked = False  # a search throttle must not kill detail fetches
+        self._throttle_streak = 0
         for i, row in enumerate(rows):
             if self._blocked:
                 break
@@ -191,6 +217,7 @@ class LinkedInSource:
             if resp is None:
                 # A throttle (or network error) is not the posting's fault: do not
                 # burn desc_attempts; the next run retries.
+                throttled += 1 if self._throttled else 0
                 continue
             text = self._parse_detail(resp.text)
             if text:
@@ -203,7 +230,8 @@ class LinkedInSource:
                 conn.execute("UPDATE postings SET desc_attempts = desc_attempts + 1 WHERE id = ?", (row["id"],))
                 conn.commit()
         self._blocked = blocked_before or self._blocked
-        self.report.warnings.append(f"descriptions fetched: {ok}/{len(rows)}")
+        suffix = f" ({throttled} throttled)" if throttled else ""
+        self.report.warnings.append(f"descriptions fetched: {ok}/{len(rows)}{suffix}")
 
     @staticmethod
     def _parse_detail(html: str) -> str:

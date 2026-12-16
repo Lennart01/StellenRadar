@@ -17,6 +17,11 @@ from ..models import MAX_DESC_ATTEMPTS, Posting, SourceKind
 from ..profile import Profile
 
 
+def is_cloudflare_challenge(html: str) -> bool:
+    """True when `html` is a Cloudflare interstitial instead of the requested page."""
+    return any(m in html for m in ("Attention Required! | Cloudflare", "Just a moment...", "cf-chl"))
+
+
 @dataclass
 class SourceReport:
     """Per-run fetch accounting filled by every source adapter."""

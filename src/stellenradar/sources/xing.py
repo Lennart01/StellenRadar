@@ -1,8 +1,11 @@
-"""Xing job search via a FlareSolverr instance (kind: scraper).
+"""Xing job search (kind: scraper).
 
 Xing's robots.txt disallows /jobs/search, and the site sits behind Cloudflare.
-Requests go through FlareSolverr (`request.get` on its /v1 endpoint), which
-solves the challenge in a real browser. Location filtering happens server-side.
+Requests go direct with Chrome TLS impersonation (curl_cffi) and
+`Accept-Language: de-DE` (without it Xing renders "+ 0 more" instead of
+"weitere"). Only when Xing answers a request with a Cloudflare challenge does
+the source switch to FlareSolverr (`request.get` on its /v1 endpoint) for the
+rest of the run. Location filtering happens server-side.
 
 Search cards carry no description. `enrich_pending` reads the JobPosting
 JSON-LD of each detail page (description, datePosted), rate-limited like
@@ -27,7 +30,7 @@ from ..flaresolverr import FlareSolverrError, flare_get
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date, squeeze_blank_lines
 from ..profile import Profile, effective_searches
-from .base import SourceReport, pending_detail_rows
+from .base import SourceReport, is_cloudflare_challenge, pending_detail_rows
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +54,45 @@ class XingSource:
         self._flaresolverr_url = flaresolverr_url.rstrip("/")
         self.report = SourceReport()
         self._blocked = False
+        self._use_flare = False
+
+    def _new_session(self):
+        """Fresh Chrome-impersonating session: no cookies carried between requests."""
+        from curl_cffi.requests import Session
+
+        session = Session(impersonate="chrome")
+        session.headers.setdefault("Accept-Language", "de-DE,de;q=0.9,en;q=0.8")
+        return session
+
+    def _get(self, url: str) -> str | None:
+        """HTML of `url`: direct first, FlareSolverr once Cloudflare challenged a request.
+
+        None: failure (error recorded, source stops for this run).
+        "": Xing answered 404/410, i.e. the page does not exist (not a failure).
+        """
+        if self._use_flare:
+            return self._flare_get(url)
+        session = self._new_session()
+        try:
+            resp = session.get(url, timeout=20)
+        except Exception as exc:  # noqa: BLE001 - curl_cffi network errors vary by backend
+            self.report.errors.append(f"xing: {url}: {exc!r}")
+            self._blocked = True
+            return None
+        finally:
+            session.close()
+        code = resp.status_code
+        if code == 200 and not is_cloudflare_challenge(resp.text):
+            return resp.text
+        if code in (404, 410):
+            return ""
+        if code in (403, 503) or code == 200:
+            self._use_flare = True
+            self.report.warnings.append("xing: Cloudflare challenge on direct request; using FlareSolverr")
+            return self._flare_get(url)
+        self.report.errors.append(f"xing: HTTP {code} for {url}")
+        self._blocked = True
+        return None
 
     def _fail(self, detail: str) -> None:
         self.report.errors.append(f"xing: flaresolverr {detail}")
@@ -71,6 +113,7 @@ class XingSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         self._blocked = False
+        self._use_flare = False
         seen_ids: set[str] = set()
         external_skipped = 0
         first_request = True
@@ -87,7 +130,7 @@ class XingSource:
                     else:
                         params.update(location=search.wo, radius=search.umkreis_km)
                     params["page"] = page
-                    html = self._flare_get(f"{SEARCH_URL}?{urlencode(params)}")
+                    html = self._get(f"{SEARCH_URL}?{urlencode(params)}")
                     if html is None:
                         return
                     cards, external = parse_cards(html)
@@ -133,13 +176,13 @@ class XingSource:
                 break
             if i:
                 time.sleep(random.uniform(*DETAIL_SLEEP))
-            html = self._flare_get(row["url"])
+            html = self._get(row["url"])
             if self.report.progress_run_id is not None:
                 from .. import progress
 
                 progress.advance(self.report.progress_run_id, self.report.progress_step)
             if html is None:
-                # FlareSolverr failure: _fail already recorded the reason; do not
+                # Transport failure: the reason is already recorded; do not
                 # burn attempts, the posting is retried next run.
                 continue
             job = parse_job_posting(html)

@@ -16,12 +16,12 @@ import yaml
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markdown_it import MarkdownIt
 
-from .. import cli, db, progress, util
+from .. import cli, db, kununu, progress, util
 from ..config import Settings
 from ..matching.score import profile_hash, rescore
 from ..models import MIN_DESCRIPTION_CHARS
@@ -774,8 +774,69 @@ def create_app() -> FastAPI:
                 base_ctx(request, runs=runs, run_active=run_active),
             )
         return templates.TemplateResponse(
-            request, "runs.html", base_ctx(request, runs=runs, run_active=run_active)
+            request,
+            "runs.html",
+            base_ctx(
+                request,
+                runs=runs,
+                run_active=run_active,
+                stages=progress.STAGES,
+                kununu_token=kununu.load_token(settings.data_dir),
+                message="",
+            ),
         )
+
+    @app.get("/kununu/prompt", response_class=HTMLResponse)
+    def kununu_prompt(request: Request):
+        """Notice while a manual run waits for a kununu token; empty otherwise."""
+        pending = kununu.PROMPT.pending()
+        if pending is None or request.headers.get("HX-Request") != "true":
+            return HTMLResponse("")
+        reason, seconds_left = pending
+        return templates.TemplateResponse(
+            request,
+            "partials/kununu_prompt.html",
+            base_ctx(request, reason=reason, seconds_left=seconds_left),
+        )
+
+    @app.post("/kununu/token", response_class=HTMLResponse)
+    def kununu_save_token(request: Request, token: str = Form("")):
+        parsed = kununu.parse_token(token)
+        if parsed is None:
+            message = "No aws-waf-token found. Paste the cookie value or the whole Cookie header."
+        else:
+            try:
+                accepted = kununu.check_token(parsed)
+            except kununu.KununuFetchError as exc:
+                message = f"Could not reach kununu: {exc}. Token not saved."
+            else:
+                if not accepted:
+                    message = (
+                        "kununu still challenges this token. Reload kununu.com in your browser "
+                        "and copy a fresh aws-waf-token."
+                    )
+                else:
+                    kununu.save_token(settings.data_dir, parsed)
+                    released = kununu.PROMPT.answer(parsed)
+                    message = (
+                        "Token saved and verified; the waiting run continues."
+                        if released
+                        else "Token saved and verified."
+                    )
+        if request.headers.get("HX-Request") == "true":
+            return templates.TemplateResponse(
+                request,
+                "partials/kununu_token.html",
+                base_ctx(request, kununu_token=kununu.load_token(settings.data_dir), message=message),
+            )
+        return RedirectResponse("/runs", status_code=303)
+
+    @app.post("/kununu/skip", response_class=HTMLResponse)
+    def kununu_skip(request: Request):
+        kununu.PROMPT.answer(None)
+        if request.headers.get("HX-Request") == "true":
+            return HTMLResponse("")
+        return RedirectResponse("/runs", status_code=303)
 
     @app.get("/runs/progress", response_class=HTMLResponse)
     def runs_progress(request: Request):
@@ -791,7 +852,18 @@ def create_app() -> FastAPI:
         return HTMLResponse("")
 
     @app.post("/runs", response_class=HTMLResponse)
-    def trigger_run(request: Request):
+    def trigger_run(request: Request, stages: list[str] | None = Form(None)):  # noqa: B008
+        # No `stages` field (API/legacy clients) runs everything; the form always sends a
+        # hidden empty sentinel so "every box unticked" is distinguishable from "absent".
+        selected: set[str] | None = None
+        if stages is not None:
+            selected = {s for s in stages if s in progress.STAGES}
+            if not selected:
+                return templates.TemplateResponse(
+                    request, "partials/error.html", base_ctx(request, message="Select at least one job to run.")
+                )
+            if selected == set(progress.STAGES):
+                selected = None
         # Claim the run here, in the request thread: a concurrent run (scheduler or
         # another trigger) is reported to the user instead of dying in the background.
         conn = get_conn()
@@ -815,7 +887,16 @@ def create_app() -> FastAPI:
                     conn2.close()
                 return
             try:
-                run_once(settings, cfg_now, profile, use_llm=True, run_id=run_id)
+                wait_s = cfg_now.kununu.token_wait_s
+                run_once(
+                    settings,
+                    cfg_now,
+                    profile,
+                    stages=selected,
+                    use_llm=True,
+                    run_id=run_id,
+                    ask_kununu_token=(lambda reason: kununu.PROMPT.ask(reason, wait_s)) if wait_s > 0 else None,
+                )
             except ProfileMissing:
                 log.info("manual run skipped: profile missing")
             except Exception:

@@ -27,7 +27,7 @@ from ..dedup import apply_description
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, squeeze_blank_lines
 from ..profile import Profile, search_titles
-from .base import AreaFilter, SourceReport, pending_detail_rows
+from .base import AreaFilter, SourceReport, is_cloudflare_challenge, pending_detail_rows
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response as SaResponse
@@ -77,7 +77,7 @@ class StellenanzeigenSource:
                 session.close()
             code = resp.status_code
             if code == 200:
-                if _is_challenge(resp.text):
+                if is_cloudflare_challenge(resp.text):
                     self.report.errors.append(BLOCKED_MESSAGE)
                     self._blocked = True
                     return None
@@ -186,10 +186,6 @@ def _retry_after(resp) -> float:
         return min(float(resp.headers.get("Retry-After") or ""), 60.0)
     except ValueError:
         return 5.0
-
-
-def _is_challenge(html: str) -> bool:
-    return "Attention Required! | Cloudflare" in html or "cf-chl" in html
 
 
 def parse_cards(html: str) -> list[Posting]:

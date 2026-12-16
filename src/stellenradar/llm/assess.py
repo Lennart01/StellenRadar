@@ -6,7 +6,9 @@ import logging
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import openai
 from pydantic import BaseModel, ConfigDict, Field
@@ -54,7 +56,16 @@ def _job_row(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
     return conn.execute(f"SELECT j.*, {LOCATIONS_RAW_SQL} FROM jobs j WHERE j.id = ?", (job_id,)).fetchone()
 
 
-def _messages_for(job: sqlite3.Row, profile: Profile, cv_text: str) -> list[dict]:
+def _today(cfg: AppConfig) -> str:
+    """Today's date in the configured timezone, for the assessment prompt."""
+    try:
+        tz = ZoneInfo(cfg.schedule.timezone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        tz = ZoneInfo("UTC")
+    return datetime.now(tz).date().isoformat()
+
+
+def _messages_for(job: sqlite3.Row, profile: Profile, cv_text: str, cfg: AppConfig) -> list[dict]:
     import yaml
 
     profile_text = yaml.safe_dump(profile.model_dump(mode="json"), allow_unicode=True, sort_keys=False)
@@ -67,6 +78,7 @@ def _messages_for(job: sqlite3.Row, profile: Profile, cv_text: str) -> list[dict
         cv_text,
         job_location=job["locations_raw"] or job["city"] or "",
         job_remote=remote,
+        today=_today(cfg),
     )
     return [
         {"role": "system", "content": prompts.ASSESS_SYSTEM},
@@ -132,7 +144,7 @@ def assess_one(
     job = _job_row(conn, job_id)
     if job is None:
         return False
-    messages = _messages_for(job, profile, cv_text)
+    messages = _messages_for(job, profile, cv_text, cfg)
     try:
         result = client.chat_json(messages, Assessment)
     except (LLMOutputError, openai.OpenAIError) as exc:
@@ -192,14 +204,16 @@ def max_limit(limit: int | None, cfg: AppConfig) -> int | None:
     return min(caps) if caps else None
 
 
-def _build_messages(conn: sqlite3.Connection, job_ids: list[int], profile: Profile, cv_text: str) -> dict[int, list[dict]]:
+def _build_messages(
+    conn: sqlite3.Connection, job_ids: list[int], profile: Profile, cv_text: str, cfg: AppConfig
+) -> dict[int, list[dict]]:
     """Prompts for the given jobs, built on the caller's thread."""
     messages: dict[int, list[dict]] = {}
     for job_id in job_ids:
         try:
             job = _job_row(conn, job_id)
             if job is not None:
-                messages[job_id] = _messages_for(job, profile, cv_text)
+                messages[job_id] = _messages_for(job, profile, cv_text, cfg)
         except Exception:
             log.exception("could not build the assessment prompt for job %s", job_id)
     return messages
@@ -269,7 +283,7 @@ def assess_pending(
     candidates = pending_candidates(conn, profile, cv_text, cfg, cfg.llm.max_jobs_per_run)
     if not candidates:
         return 0
-    messages = _build_messages(conn, candidates, profile, cv_text)
+    messages = _build_messages(conn, candidates, profile, cv_text, cfg)
     if on_done is not None:
         for job_id in candidates:
             if job_id not in messages:
@@ -298,7 +312,7 @@ def assess_all(
     candidates = pending_candidates(conn, profile, cv_text, cfg, limit)
     if not candidates:
         return 0
-    messages = _build_messages(conn, candidates, profile, cv_text)
+    messages = _build_messages(conn, candidates, profile, cv_text, cfg)
     if on_done is not None:
         for job_id in candidates:
             if job_id not in messages:

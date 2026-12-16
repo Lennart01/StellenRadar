@@ -125,6 +125,13 @@ def notify_new(
     return notified
 
 
+def notify_notice(webhook_url: str, title: str, description: str) -> bool:
+    """Post one plain notice embed (operational alerts, not job matches)."""
+    embed = {"title": title, "description": description, "color": 0xE67E22}
+    with httpx.Client(timeout=30) as client:
+        return _post_chunk(client, webhook_url, [embed])
+
+
 def notify_test(webhook_url: str) -> bool:
     """Post one test embed; used by `stellenradar notify-test`."""
     embed = {

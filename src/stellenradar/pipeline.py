@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -97,17 +98,30 @@ def run_once(
     profile: Profile | None,
     *,
     only_sources: set[str] | None = None,
+    stages: set[str] | None = None,
     use_llm: bool = True,
     run_id: int | None = None,
+    ask_kununu_token: Callable[[str], str | None] | None = None,
 ) -> int:
-    """Run one full ingest cycle. Returns the run id.
+    """Run one ingest cycle (all stages unless `stages` is given). Returns the run id.
+
+    `stages` restricts the run to these progress.STAGES; None runs all. A stage
+    that is selected explicitly but cannot run (kununu disabled, LLM not
+    configured, no webhook) is recorded in errors so the run ends 'partial'
+    instead of silently doing nothing.
 
     `run_id` is a run already claimed with claim_run (the web UI claims in the
     request thread); None claims one here.
 
+    `ask_kununu_token(reason)` is set by manual runs only: when the kununu token
+    is missing or rejected the run waits in it for a fresh token (it saves the
+    token itself; None skips kununu). Scheduled runs pass None and never wait.
+
     Progress of the active run is published in the in-memory registry
     (stellenradar.progress) phase by phase; the Runs page polls it.
     """
+    explicit = stages is not None
+    stages = set(progress.STAGES) if stages is None else set(stages)
     conn = util.get_conn(settings)
 
     if run_id is None:
@@ -128,7 +142,7 @@ def run_once(
     # A profile that yields no search (empty/typo'd target_titles or locations, or a
     # key pydantic dropped as unknown) must not crawl nothing: every source would
     # report "healthy" with zero results and mark_gone would age out the whole DB.
-    if not effective_searches(profile):
+    if "fetch" in stages and not effective_searches(profile):
         message = (
             "profile yields no searches: set target_titles and locations "
             "(or remote: remote_only for Germany-wide remote searches)"
@@ -149,6 +163,8 @@ def run_once(
         "assessed": 0,
         "notified": 0,
     }
+    if explicit:
+        stats["stages"] = ",".join(s for s in progress.STAGES if s in stages)
     per_source: dict[str, dict] = {}
     errors: dict[str, str] = {}
     # an unknown profile location silently narrows every source's area filter: say so
@@ -169,15 +185,20 @@ def run_once(
                 return 0
             return None if row["description"] else row["desc_attempts"]
 
-        sources = build_sources(cfg, settings, client, detail_attempts=detail_attempts)
-        if only_sources is not None:
+        needs_sources = bool(stages & {"fetch", "descriptions"})
+        sources = build_sources(cfg, settings, client, detail_attempts=detail_attempts) if needs_sources else []
+        if only_sources is not None and needs_sources:
             sources = [s for s in sources if s.name in only_sources]
             unknown = only_sources - {s.name for s in sources}
             if unknown:
                 errors["sources"] = "unknown or disabled source(s): " + ", ".join(sorted(unknown))
-        progress.total(run_id, "fetch", len(sources))
-        for source in sources:
-            progress.add_item(run_id, "fetch", source.name, progress.PENDING)
+        fetch_sources = sources if "fetch" in stages else []
+        if "fetch" in stages:
+            progress.total(run_id, "fetch", len(fetch_sources))
+            for source in fetch_sources:
+                progress.add_item(run_id, "fetch", source.name, progress.PENDING)
+        else:
+            progress.skip(run_id, "fetch")
 
         ba_source = next((s for s in sources if isinstance(s, ArbeitsagenturSource)), None)
         karriere_source = next((s for s in sources if isinstance(s, KarriereBwSource)), None)
@@ -185,7 +206,7 @@ def run_once(
         healthy: set[str] = set()
 
         cv_text = util.read_cv_text(settings)
-        for source in sources:
+        for source in fetch_sources:
             counts = {"new": 0, "attached": 0, "repost": 0, "seen": 0}
             postings = []
             fetch_failed = False
@@ -286,7 +307,13 @@ def run_once(
         # Description enrichment (LinkedIn/stellenanzeigen/Xing). Each scraper
         # reports its own pending total through its SourceReport; the step shows
         # the summed fraction across scrapers.
-        scrapers = [s for s in sources if isinstance(s, LinkedInSource | StellenanzeigenSource | XingSource)]
+        scrapers = (
+            [s for s in sources if isinstance(s, LinkedInSource | StellenanzeigenSource | XingSource)]
+            if "descriptions" in stages
+            else []
+        )
+        if "descriptions" not in stages:
+            progress.skip(run_id, "descriptions")
         desc_failed = False
         if scrapers:
             for scraper in scrapers:
@@ -314,30 +341,48 @@ def run_once(
                     if step.total == 0:
                         step.total = None  # nothing was pending: no fraction to show
 
-        progress.mark_running(run_id, "ghost")
-        before_reposts = conn.execute("SELECT COALESCE(SUM(repost_count), 0) FROM jobs").fetchone()[0]
-        recount_reposts(conn)
-        after_reposts = conn.execute("SELECT COALESCE(SUM(repost_count), 0) FROM jobs").fetchone()[0]
-        stats["repost"] = after_reposts - before_reposts
+        if "fetch" in stages:
+            progress.mark_running(run_id, "ghost")
+            before_reposts = conn.execute("SELECT COALESCE(SUM(repost_count), 0) FROM jobs").fetchone()[0]
+            recount_reposts(conn)
+            after_reposts = conn.execute("SELECT COALESCE(SUM(repost_count), 0) FROM jobs").fetchone()[0]
+            stats["repost"] = after_reposts - before_reposts
 
-        mark_gone(conn, seen_at, cfg.ghost.gone_after_days, cfg.ghost.scraper_gone_after_days, healthy)
-        update_ghosts(conn)
-        conn.commit()
+            mark_gone(conn, seen_at, cfg.ghost.gone_after_days, cfg.ghost.scraper_gone_after_days, healthy)
+            update_ghosts(conn)
+            conn.commit()
 
-        rescore(conn, profile, cv_text, cfg)
+            rescore(conn, profile, cv_text, cfg)
 
-        stats["blocked"] = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE status = 'active' AND blocked_reasons != '[]'"
-        ).fetchone()[0]
-        conn.commit()
+            stats["blocked"] = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status = 'active' AND blocked_reasons != '[]'"
+            ).fetchone()[0]
+            conn.commit()
+        else:
+            progress.skip(run_id, "ghost")
 
+        # assess and salary share one client
         llm_client = None
-        if use_llm and cfg.llm.enabled and settings.LLM_BASE_URL and settings.LLM_MODEL:
-            from .llm.assess import assess_pending
+        llm_available = use_llm and cfg.llm.enabled and settings.LLM_BASE_URL and settings.LLM_MODEL
+        if llm_available and stages & {"assess", "salary"}:
             from .llm.client import LLMClient
 
             try:
                 llm_client = LLMClient(settings, cfg)
+            except Exception as exc:  # noqa: BLE001
+                errors["llm"] = repr(exc)
+                log.warning("LLM client failed: %r", exc)
+
+        if "assess" not in stages:
+            progress.skip(run_id, "assess")
+        elif llm_client is None and "llm" not in errors:
+            progress.skip(run_id, "assess")
+            log.info("LLM disabled: LLM_BASE_URL/LLM_MODEL not set")
+            if explicit:
+                errors["assess"] = "LLM unavailable: disabled or LLM_BASE_URL/LLM_MODEL not set"
+        else:
+            if llm_client is not None:
+                from .llm.assess import assess_pending
 
                 def _assess_done(job_id: int, ok: bool) -> None:
                     step = progress.step(run_id, "assess")
@@ -346,10 +391,11 @@ def run_once(
                             step.total = step.done + 1
                         step.done += 1
 
-                stats["assessed"] = assess_pending(conn, llm_client, profile, cv_text, cfg, _assess_done)
-            except Exception as exc:  # noqa: BLE001
-                errors["llm"] = repr(exc)
-                log.warning("LLM assessment failed: %r", exc)
+                try:
+                    stats["assessed"] = assess_pending(conn, llm_client, profile, cv_text, cfg, _assess_done)
+                except Exception as exc:  # noqa: BLE001
+                    errors["llm"] = repr(exc)
+                    log.warning("LLM assessment failed: %r", exc)
             step = progress.step(run_id, "assess")
             if step is not None:
                 if "llm" in errors:
@@ -359,18 +405,23 @@ def run_once(
                     step.state = progress.DONE
                     if step.total == 0:
                         step.total = None  # nothing to assess: no fraction to show
+
+        if "kununu" not in stages:
+            progress.skip(run_id, "kununu")
+        elif not cfg.kununu.enabled:
+            progress.skip(run_id, "kununu")
+            if explicit:
+                errors["kununu"] = "kununu.enabled is false in config.yaml"
         else:
-            progress.skip(run_id, "assess")
-            log.info("LLM disabled: LLM_BASE_URL/LLM_MODEL not set")
+            from .kununu import enrich_companies, load_token
 
-        if cfg.kununu.enabled:
-            from .kununu import enrich_companies
-
+            kununu_report = None
             try:
                 kununu_report = enrich_companies(
                     conn,
-                    settings.FLARESOLVERR_URL,
+                    settings.data_dir,
                     cfg.kununu,
+                    ask_token=ask_kununu_token,
                     on_progress=lambda done, total: progress.set_progress(run_id, "kununu", done, total),
                 )
                 stats["kununu"] = kununu_report.looked_up
@@ -388,36 +439,56 @@ def run_once(
                     step.state = progress.DONE
                     if step.total == 0:
                         step.total = None  # nothing to look up: no fraction to show
-            if llm_client is not None:
-                from .llm.salary import estimate_pending
+            if kununu_report is not None and kununu_report.newly_expired and settings.DISCORD_WEBHOOK_URL:
+                state = load_token(settings.data_dir)
+                if state is None or state.expired_at is not None:  # no fresh token supplied during this run
+                    from .notify.discord import notify_notice
 
-                try:
+                    try:
+                        notify_notice(
+                            settings.DISCORD_WEBHOOK_URL,
+                            "kununu token expired",
+                            "kununu rejected the saved aws-waf-token. Open the StellenRadar Runs page and "
+                            "paste a fresh one (cookie aws-waf-token from a browser on kununu.com).",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - a notice must never fail the run
+                        log.warning("kununu expiry notice failed: %r", exc)
 
-                    def _salary_done(job_id: int, ok: bool) -> None:
-                        step = progress.step(run_id, "salary")
-                        if step is not None:
-                            if step.total is None:
-                                step.total = step.done + 1
-                            step.done += 1
-
-                    stats["salary_estimated"] = estimate_pending(conn, llm_client, cfg, _salary_done)
-                except Exception as exc:  # noqa: BLE001
-                    errors["salary"] = repr(exc)
-                    log.warning("salary estimation failed: %r", exc)
-                step = progress.step(run_id, "salary")
-                if step is not None:
-                    if "salary" in errors:
-                        step.state = progress.FAILED
-                        step.error = errors["salary"]
-                    else:
-                        step.state = progress.DONE
-                        if step.total == 0:
-                            step.total = None
-        else:
-            progress.skip(run_id, "kununu")
+        if "salary" not in stages:
             progress.skip(run_id, "salary")
+        elif not cfg.kununu.enabled or llm_client is None:
+            progress.skip(run_id, "salary")
+            if explicit:
+                errors["salary"] = "needs kununu.enabled and a configured LLM"
+        else:
+            from .llm.salary import estimate_pending
 
-        if settings.DISCORD_WEBHOOK_URL:
+            try:
+
+                def _salary_done(job_id: int, ok: bool) -> None:
+                    step = progress.step(run_id, "salary")
+                    if step is not None:
+                        if step.total is None:
+                            step.total = step.done + 1
+                        step.done += 1
+
+                stats["salary_estimated"] = estimate_pending(conn, llm_client, cfg, _salary_done)
+            except Exception as exc:  # noqa: BLE001
+                errors["salary"] = repr(exc)
+                log.warning("salary estimation failed: %r", exc)
+            step = progress.step(run_id, "salary")
+            if step is not None:
+                if "salary" in errors:
+                    step.state = progress.FAILED
+                    step.error = errors["salary"]
+                else:
+                    step.state = progress.DONE
+                    if step.total == 0:
+                        step.total = None
+
+        if "notify" not in stages:
+            progress.skip(run_id, "notify")
+        elif settings.DISCORD_WEBHOOK_URL:
             from .notify.discord import notify_new
 
             try:
@@ -441,6 +512,8 @@ def run_once(
                         step.total = None
         else:
             progress.skip(run_id, "notify")
+            if explicit:
+                errors["discord"] = "DISCORD_WEBHOOK_URL not set"
 
         status = "partial" if errors else "ok"
         conn.execute(

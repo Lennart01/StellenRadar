@@ -1,0 +1,6 @@
+<article class="kununu-prompt" role="alert">
+  <p>The running run waits for a kununu token: {{ reason }}. Paste it below ({{ seconds_left }}s left).</p>
+  <form hx-post="/kununu/skip" hx-target="#kununu-prompt" hx-swap="innerHTML">
+    <button type="submit" class="secondary">Skip kununu this run</button>
+  </form>
+</article>

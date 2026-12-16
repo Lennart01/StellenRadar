@@ -1,0 +1,15 @@
+<section id="kununu-token">
+  <h2>kununu token</h2>
+  <p class="meta">
+    {% if not kununu_token %}No token saved
+    {% elif kununu_token.expired_at %}Rejected by kununu since {{ kununu_token.expired_at }}
+    {% else %}Saved {{ kununu_token.saved_at }}{% endif %}
+  </p>
+  <form method="post" action="/kununu/token" hx-post="/kununu/token" hx-target="#kununu-token" hx-swap="outerHTML">
+    <label>kununu cookie (aws-waf-token value or whole Cookie header)
+      <textarea name="token" rows="3" required></textarea>
+    </label>
+    <button type="submit">Save token</button>
+  </form>
+  {% if message %}<p><strong>{{ message }}</strong></p>{% endif %}
+</section>

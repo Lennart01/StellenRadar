@@ -253,3 +253,83 @@ def test_jobs_are_blocked_even_if_the_run_dies_after_ingest(settings, cfg, monke
     assert len(qt) == 1
     assert "excluded_title:Qt" in qt[0]["blocked_reasons"]
     assert all(r["keyword_score"] is not None for r in rows)
+
+
+@respx.mock  # no routes: any HTTP call fails the test
+def test_kununu_only_run_touches_nothing_else(settings, cfg, monkeypatch):
+    from stellenradar import kununu
+    from stellenradar import progress as prog
+
+    cfg.kununu.enabled = True
+    seen_states: dict[str, str] = {}
+    calls: list[int] = []
+
+    def fake_enrich(*_args, **_kwargs):
+        calls.append(1)
+        return kununu.KununuReport()
+
+    real_finish = prog.finish
+
+    def capture_then_finish() -> None:
+        if prog.active() is not None:  # claim_run also calls finish(), before the run begins
+            seen_states.update({name: step.state for name, step in prog.active().steps.items()})
+        real_finish()
+
+    monkeypatch.setattr(prog, "finish", capture_then_finish)
+
+    def forbidden_mark_gone(*_args, **_kwargs):
+        raise AssertionError("the ghost pass must not run without the fetch stage")
+
+    monkeypatch.setattr(kununu, "enrich_companies", fake_enrich)
+    monkeypatch.setattr(pipeline, "mark_gone", forbidden_mark_gone)
+
+    run_id = pipeline.run_once(settings, cfg, PROFILE, stages={"kununu"}, use_llm=False)
+
+    row = _run_row(settings, run_id)
+    assert len(calls) == 1
+    assert row["status"] == "ok"
+    assert json.loads(row["stats_json"])["stages"] == "kununu"
+    for name in ("fetch", "descriptions", "ghost", "assess", "salary", "notify"):
+        assert seen_states[name] == prog.SKIPPED, name
+
+
+def test_salary_only_run_skips_kununu(settings, cfg, monkeypatch):
+    from stellenradar import kununu
+    from stellenradar.llm import client as llm_client
+    from stellenradar.llm import salary
+
+    settings = settings.model_copy(update={"LLM_BASE_URL": "http://x", "LLM_MODEL": "m"})
+    cfg.kununu.enabled = True
+    cfg.llm.enabled = True
+
+    class DummyClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+    def forbidden_enrich(*_args, **_kwargs):
+        raise AssertionError("kununu must not run in a salary-only run")
+
+    calls: list[int] = []
+
+    def fake_estimate(*_args, **_kwargs) -> int:
+        calls.append(1)
+        return 3
+
+    monkeypatch.setattr(llm_client, "LLMClient", DummyClient)
+    monkeypatch.setattr(kununu, "enrich_companies", forbidden_enrich)
+    monkeypatch.setattr(salary, "estimate_pending", fake_estimate)
+
+    run_id = pipeline.run_once(settings, cfg, PROFILE, stages={"salary"})
+
+    row = _run_row(settings, run_id)
+    assert len(calls) == 1
+    assert row["status"] == "ok"
+    assert json.loads(row["stats_json"])["salary_estimated"] == 3
+
+
+def test_explicitly_selected_unavailable_stage_ends_partial(settings, cfg):
+    cfg.kununu.enabled = True
+    run_id = pipeline.run_once(settings, cfg, PROFILE, stages={"salary"}, use_llm=False)
+    row = _run_row(settings, run_id)
+    assert row["status"] == "partial"
+    assert "salary" in json.loads(row["errors_json"])

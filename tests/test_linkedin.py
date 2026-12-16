@@ -84,12 +84,25 @@ def test_fetch_parses_cards(source):
 
 
 def test_fetch_429_exhaustion_keeps_page_one(source):
-    session = FakeSession([(200, _search_page(10)), (429, ""), (429, ""), (429, ""), (429, ""), (429, "")])
+    session = FakeSession([(200, _search_page(10))] + [(429, "")] * 8)
     _install(source, session)
     postings = list(source.fetch(PROFILE))
     assert len(postings) == 10
-    assert any("429 after 5 attempts" in e for e in source.report.errors)
-    assert source._blocked
+    assert source.report.truncated
+    assert any("throttled (429 x8)" in w for w in source.report.warnings)
+    assert source.report.errors == []
+    assert not source._blocked
+
+
+def test_three_consecutive_throttled_requests_abort(monkeypatch):
+    monkeypatch.setattr("stellenradar.sources.linkedin.time.sleep", lambda *_: None)
+    src = LinkedInSource(LinkedInCfg(max_titles=3))
+    _install(src, FakeSession([(429, "")] * 24))
+    profile = Profile(target_titles=["A", "B", "C"], locations=[{"wo": "Karlsruhe", "umkreis_km": 50}])
+    assert list(src.fetch(profile)) == []
+    assert src._blocked
+    assert len(src.report.errors) == 1
+    assert "3 consecutive requests" in src.report.errors[0]
 
 
 def test_each_attempt_uses_fresh_session(source):
@@ -159,11 +172,11 @@ def test_enrich_pending_429_does_not_burn_attempts(conn, now, monkeypatch):
     monkeypatch.setattr("stellenradar.sources.linkedin.time.sleep", lambda *_: None)
     _seed_two_postings(conn, now)
     src = LinkedInSource(LinkedInCfg())
-    _install(src, FakeSession([(429, "")] * 5))
+    _install(src, FakeSession([(429, "")] * 16))
     src.enrich_pending(conn, now)
     attempts = [r[0] for r in conn.execute("SELECT desc_attempts FROM postings ORDER BY id").fetchall()]
     assert attempts == [0, 0]
-    assert src._blocked
+    assert any("(2 throttled)" in w for w in src.report.warnings)
 
 
 def test_enrich_pending_missing_div_increments_attempts(conn, now, monkeypatch):

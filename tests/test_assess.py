@@ -1,4 +1,7 @@
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from stellenradar.config import AppConfig
 from stellenradar.dedup import upsert_posting
 from stellenradar.llm import assess
@@ -113,10 +116,10 @@ def test_job_without_prompt_still_counts_toward_progress(conn, now, monkeypatch)
     second = _seed(conn, now, "Beta")
     real = assess._messages_for
 
-    def flaky(job, profile, cv_text):
+    def flaky(job, profile, cv_text, cfg):
         if job["id"] == first:
             raise RuntimeError("bad row")
-        return real(job, profile, cv_text)
+        return real(job, profile, cv_text, cfg)
 
     monkeypatch.setattr(assess, "_messages_for", flaky)
     done: list[tuple[int, bool]] = []
@@ -133,3 +136,12 @@ def test_success_replaces_the_error_row(conn, now):
     assert len(rows) == 1
     assert rows[0]["error"] is None
     assert rows[0]["result_json"] is not None
+
+
+def test_assessment_prompt_contains_todays_date(conn, now):
+    job_id = _seed(conn, now, "Acme")
+    cfg = AppConfig()
+    job = assess._job_row(conn, job_id)
+    messages = assess._messages_for(job, PROFILE, "", cfg)
+    expected = datetime.now(ZoneInfo(cfg.schedule.timezone)).date().isoformat()
+    assert f"Today's date: {expected}" in messages[1]["content"]

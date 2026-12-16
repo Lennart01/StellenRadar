@@ -146,6 +146,7 @@
 #job-table tr.hidden-job { opacity: 0.45; }
 
 .assessment-box { border-left: 3px solid var(--pico-primary); padding-left: 0.75rem; }
+.kununu-prompt { border-left: 4px solid #e67e22; }
 .reason-list { font-size: 0.85rem; }
 .reason-list li { margin-bottom: 0.2rem; }
 
@@ -165,6 +166,8 @@
   padding: 0.75rem 1rem;
   margin-bottom: 1rem;
 }
+.run-stages { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; border: 0; padding: 0; margin: 0 0 0.75rem; }
+.run-stages legend { font-size: 0.8rem; margin-bottom: 0.25rem; }
 .run-progress-head { margin-bottom: 0.5rem; font-weight: 600; }
 .run-progress-head .meta { font-weight: 400; margin-left: 0.5rem; }
 .run-step {

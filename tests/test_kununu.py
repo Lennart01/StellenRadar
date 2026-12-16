@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 
-import httpx
 import pytest
-import respx
 from pydantic import ValidationError
 
 from stellenradar import kununu
@@ -18,7 +18,12 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SEARCH = (FIXTURES / "kununu_search.html").read_text()
 GEHALT = (FIXTURES / "kununu_gehalt.html").read_text()
 CHALLENGE = "<html><title>Human Verification</title><script>window.gokuProps={}</script></html>"
-FS = "http://fs.test"
+TOKEN = "11111111-2222-3333-4444-555555555555:AAAA+/=:BBBB+/="
+NEW = "99999999-2222-3333-4444-555555555555:CCCC:DDDD"
+COOKIE_DUMP = (
+    "kununu_op=abc; _ga=GA1.1.123; aws-waf-token=0a1b2c3d-1111-2222-3333-444455556666:EQoAfXyz+/=:Abc/def+9=; "
+    "_vwo_sn=1%3A2\nnewrelic=eyJ2IjpbMCwxXX0="
+)
 
 
 def _seed(conn, company: str, score: float | None, *, rated: bool = True) -> int:
@@ -44,20 +49,41 @@ def _no_sleep(monkeypatch):
     monkeypatch.setattr("stellenradar.kununu.time.sleep", lambda *_: None)
 
 
-def _fs_handler(search_body: str = SEARCH, gehalt_body: str = GEHALT):
-    calls: list[dict] = []
+class _Resp:
+    def __init__(self, status: int, text: str, headers: dict | None = None) -> None:
+        self.status_code = status
+        self.text = text
+        self.headers = headers or {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        calls.append(body)
-        if body["cmd"] == "sessions.create":
-            return httpx.Response(200, json={"status": "ok", "session": "s1"})
-        if body["cmd"] == "sessions.destroy":
-            return httpx.Response(200, json={"status": "ok"})
-        html = gehalt_body if body["url"].endswith("/gehalt") else search_body
-        return httpx.Response(200, json={"status": "ok", "solution": {"status": 200, "response": html}})
 
-    return handler, calls
+def _challenge() -> _Resp:
+    return _Resp(202, CHALLENGE, {"x-amzn-waf-action": "challenge"})
+
+
+class _FakeSession:
+    """Records (url, cookies); `responder(url, cookies)` decides the answer."""
+
+    def __init__(self, responder) -> None:
+        self.calls: list[tuple[str, dict | None]] = []
+        self._responder = responder
+        self.closed = False
+
+    def get(self, url, cookies=None, timeout=None):
+        self.calls.append((url, cookies))
+        return self._responder(url, cookies)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _ok(url: str, cookies) -> _Resp:
+    return _Resp(200, GEHALT if url.endswith("/gehalt") else SEARCH)
+
+
+def _install(monkeypatch, responder=_ok) -> _FakeSession:
+    session = _FakeSession(responder)
+    monkeypatch.setattr("stellenradar.kununu._new_session", lambda: session)
+    return session
 
 
 def test_best_match_prefers_the_company_with_matching_legal_form_and_most_reviews() -> None:
@@ -84,15 +110,14 @@ def test_parse_salary_ranges_without_data_is_empty_but_missing_next_data_raises(
         parse_salary_ranges("<html></html>")
 
 
-@respx.mock
-def test_enrich_companies_looks_up_only_qualifying_employers(conn) -> None:
+def test_enrich_companies_looks_up_only_qualifying_employers(conn, tmp_path, monkeypatch) -> None:
     _seed(conn, "inovex GmbH", 60)
     _seed(conn, "Other", 50)  # not strictly above 50
     _seed(conn, "Unrated GmbH", 80, rated=False)
-    handler, calls = _fs_handler()
-    respx.post(f"{FS}/v1").mock(side_effect=handler)
+    kununu.save_token(tmp_path, TOKEN)
+    session = _install(monkeypatch)
 
-    report = enrich_companies(conn, FS, KununuCfg())
+    report = enrich_companies(conn, tmp_path, KununuCfg())
 
     assert report.errors == []
     assert report.looked_up == 1
@@ -100,42 +125,154 @@ def test_enrich_companies_looks_up_only_qualifying_employers(conn) -> None:
     assert len(rows) == 1
     assert (rows[0]["query"], rows[0]["slug"], rows[0]["score"]) == ("inovex GmbH", "inovex1", 4.7)
     assert len(json.loads(rows[0]["salary_ranges_json"])) == 2
-    assert [c["cmd"] for c in calls] == ["sessions.create", "request.get", "request.get", "sessions.destroy"]
-    assert "/de/search?q=inovex" in calls[1]["url"]
-    assert calls[2]["url"] == "https://www.kununu.com/de/inovex1/gehalt"
-    assert calls[1]["session"] == "s1"
+    assert [url for url, _ in session.calls] == [
+        "https://www.kununu.com/de/search?q=inovex+GmbH",
+        "https://www.kununu.com/de/inovex1/gehalt",
+    ]
+    assert all(cookies == {"aws-waf-token": TOKEN} for _, cookies in session.calls)
+    assert session.closed
 
 
-@respx.mock
-def test_enrich_companies_stores_not_found(conn) -> None:
+def test_enrich_companies_stores_not_found(conn, tmp_path, monkeypatch) -> None:
     _seed(conn, "Acme AG", 70)
-    handler, _ = _fs_handler()
-    respx.post(f"{FS}/v1").mock(side_effect=handler)
-    report = enrich_companies(conn, FS, KununuCfg())
+    kununu.save_token(tmp_path, TOKEN)
+    _install(monkeypatch)
+    report = enrich_companies(conn, tmp_path, KununuCfg())
     assert report.not_found == 1
     row = conn.execute("SELECT * FROM kununu_companies").fetchone()
     assert row["slug"] is None
     assert row["salary_ranges_json"] == "[]"
 
 
-@respx.mock
-def test_enrich_companies_blocked_stores_nothing_and_destroys_session(conn) -> None:
-    _seed(conn, "inovex GmbH", 60)
-    handler, calls = _fs_handler(search_body=CHALLENGE)
-    respx.post(f"{FS}/v1").mock(side_effect=handler)
-    report = enrich_companies(conn, FS, KununuCfg())
-    assert report.errors == ["kununu: blocked by AWS WAF challenge"]
-    assert conn.execute("SELECT COUNT(*) FROM kununu_companies").fetchone()[0] == 0
-    assert calls[-1]["cmd"] == "sessions.destroy"
-
-
-@respx.mock
-def test_enrich_companies_without_qualifying_jobs_makes_no_request(conn) -> None:
+def test_enrich_companies_without_qualifying_jobs_makes_no_request(conn, tmp_path, monkeypatch) -> None:
     _seed(conn, "Other", 50)
-    route = respx.post(f"{FS}/v1").mock(return_value=httpx.Response(500))
-    report = enrich_companies(conn, FS, KununuCfg())
+    session = _install(monkeypatch)
+    report = enrich_companies(conn, tmp_path, KununuCfg())  # no token file either
     assert report.looked_up == 0
-    assert route.call_count == 0
+    assert report.errors == []
+    assert session.calls == []
+
+
+def test_enrich_companies_without_token_and_prompt_reports_and_requests_nothing(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    session = _install(monkeypatch)
+    report = enrich_companies(conn, tmp_path, KununuCfg())
+    assert report.errors == [kununu.NO_TOKEN_MESSAGE]
+    assert session.calls == []
+
+
+def test_enrich_companies_challenge_marks_token_expired_once(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    kununu.save_token(tmp_path, TOKEN)
+    session = _install(monkeypatch, lambda url, cookies: _challenge())
+    report = enrich_companies(conn, tmp_path, KununuCfg())
+    assert report.errors == [kununu.EXPIRED_MESSAGE]
+    assert report.newly_expired is True
+    assert len(session.calls) == 2  # first request plus the one retry
+    assert conn.execute("SELECT COUNT(*) FROM kununu_companies").fetchone()[0] == 0
+    state = kununu.load_token(tmp_path)
+    assert state is not None and state.expired_at is not None
+    again = enrich_companies(conn, tmp_path, KununuCfg())
+    assert again.errors == [kununu.EXPIRED_MESSAGE]
+    assert again.newly_expired is False
+
+
+def test_enrich_companies_asks_for_a_fresh_token_and_retries_the_same_company(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    kununu.save_token(tmp_path, TOKEN)
+    session = _install(
+        monkeypatch, lambda url, cookies: _challenge() if cookies == {"aws-waf-token": TOKEN} else _ok(url, cookies)
+    )
+    reasons: list[str] = []
+
+    def ask(reason: str) -> str:
+        reasons.append(reason)
+        kununu.save_token(tmp_path, NEW)
+        return NEW
+
+    report = enrich_companies(conn, tmp_path, KununuCfg(), ask_token=ask)
+    assert report.errors == []
+    assert report.looked_up == 1
+    assert len(reasons) == 1 and "rejected" in reasons[0]
+    assert session.calls[-1][0].endswith("/gehalt")
+    assert session.calls[-1][1] == {"aws-waf-token": NEW}
+    assert [c for _, c in session.calls].count({"aws-waf-token": NEW}) == 2  # search + gehalt of the same row
+    state = kununu.load_token(tmp_path)
+    assert state is not None and state.token == NEW and state.expired_at is None
+
+
+def test_enrich_companies_missing_token_is_requested_from_the_prompt(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    _install(monkeypatch)
+    report = enrich_companies(conn, tmp_path, KununuCfg(), ask_token=lambda reason: NEW)
+    assert report.errors == []
+    assert report.looked_up == 1
+
+
+def test_enrich_companies_transient_challenge_is_retried(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    kununu.save_token(tmp_path, TOKEN)
+    seen = {"search": 0}
+
+    def responder(url, cookies):
+        if "/search" in url:
+            seen["search"] += 1
+            if seen["search"] == 1:
+                return _challenge()
+        return _ok(url, cookies)
+
+    _install(monkeypatch, responder)
+    report = enrich_companies(conn, tmp_path, KununuCfg())
+    assert report.errors == []
+    assert report.looked_up == 1
+    assert report.newly_expired is False
+
+
+def test_enrich_companies_http_error_stops_with_one_error(conn, tmp_path, monkeypatch) -> None:
+    _seed(conn, "inovex GmbH", 60)
+    _seed(conn, "Other GmbH", 70)
+    kununu.save_token(tmp_path, TOKEN)
+    session = _install(monkeypatch, lambda url, cookies: _Resp(500, ""))
+    report = enrich_companies(conn, tmp_path, KununuCfg())
+    assert len(report.errors) == 1 and "HTTP 500" in report.errors[0]
+    assert len(session.calls) == 1
+
+
+def test_parse_token() -> None:
+    assert kununu.parse_token(COOKIE_DUMP) == "0a1b2c3d-1111-2222-3333-444455556666:EQoAfXyz+/=:Abc/def+9="
+    assert kununu.parse_token(TOKEN) == TOKEN
+    assert kununu.parse_token(f"  {TOKEN}\n") == TOKEN
+    assert kununu.parse_token("hello") is None
+
+
+def test_token_prompt_hands_the_answer_to_the_waiting_run() -> None:
+    prompt = kununu.TokenPrompt()
+    got: list[str | None] = []
+    thread = threading.Thread(target=lambda: got.append(prompt.ask("r", 5)))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while prompt.pending() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    pending = prompt.pending()
+    assert pending is not None and pending[0] == "r" and pending[1] <= 5
+    assert prompt.answer("t") is True
+    thread.join(5)
+    assert got == ["t"]
+    assert prompt.pending() is None
+
+
+def test_token_prompt_times_out_to_none() -> None:
+    prompt = kununu.TokenPrompt()
+    assert prompt.ask("r", 0.05) is None
+    assert prompt.answer("late") is False
+    assert prompt.pending() is None
+
+
+def test_load_token_ignores_a_corrupt_file(tmp_path) -> None:
+    (tmp_path / kununu.TOKEN_FILE).write_text("{not json")
+    assert kununu.load_token(tmp_path) is None
+    (tmp_path / kununu.TOKEN_FILE).write_text(json.dumps({"token": ""}))
+    assert kununu.load_token(tmp_path) is None
 
 
 def test_pending_companies_refreshes_stale_rows_after_new_ones(conn) -> None:

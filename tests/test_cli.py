@@ -62,3 +62,31 @@ def test_ensure_data_dir_keeps_a_user_edited_profile(tmp_path: Path):
     (tmp_path / "profile.yaml").write_text(edited, encoding="utf-8")
     cli._ensure_data_dir(settings)
     assert (tmp_path / "profile.yaml").read_text(encoding="utf-8") == edited
+
+
+def test_run_stage_option(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("STELLENRADAR_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    captured: dict = {}
+
+    def fake_run_once(settings, cfg, profile, **kwargs) -> int:
+        captured.update(kwargs)
+        conn = util.get_conn(settings)
+        try:
+            cur = conn.execute(
+                "INSERT INTO runs (started_at, finished_at, status, stats_json, errors_json) "
+                "VALUES ('t', 't', 'ok', '{}', '{}')"
+            )
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(pipeline, "run_once", fake_run_once)
+    result = CliRunner().invoke(cli.app, ["run", "--no-llm", "--stage", "kununu", "--stage", "salary"])
+    assert result.exit_code == 0, result.output
+    assert captured["stages"] == {"kununu", "salary"}
+
+    result = CliRunner().invoke(cli.app, ["run", "--stage", "bogus"])
+    assert result.exit_code == 2

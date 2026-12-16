@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import shutil
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
 import yaml
 
-from . import db, util
+from . import db, progress, util
 from .config import DEFAULTS_DIR
 from .profile import MAX_RADIUS_KM
 
@@ -174,14 +176,56 @@ def notify_test() -> None:
         raise typer.Exit(code=1)
 
 
+def _tty_token_prompt(data_dir: Path, timeout_s: int) -> Callable[[str], str | None]:
+    """Prompt on the terminal for a kununu token; reads lines until one holds a token."""
+    import select
+    import time
+
+    from . import kununu
+
+    def ask(reason: str) -> str | None:
+        typer.echo(
+            f"kununu: {reason}. Paste the aws-waf-token cookie value or the whole Cookie header "
+            f"(empty line skips, {timeout_s}s timeout):",
+            err=True,
+        )
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([sys.stdin], [], [], remaining)
+            if not ready:
+                return None
+            line = sys.stdin.readline()
+            if not line.strip():
+                return None
+            token = kununu.parse_token(line)
+            if token is not None:
+                kununu.save_token(data_dir, token)
+                return token
+
+    return ask
+
+
 @app.command()
 def run(
     source: list[str] | None = typer.Option(None, "--source", help="Restrict to these sources."),  # noqa: B008
+    stage: list[str] | None = typer.Option(  # noqa: B008
+        None,
+        "--stage",
+        help="Run only these stages (repeatable): " + ", ".join(progress.STAGES) + ". Default: all.",  # noqa: B008
+    ),
     no_llm: bool = typer.Option(False, "--no-llm", help="Skip LLM assessment."),
 ) -> None:
-    """Fetch from all sources, dedup, score, notify."""
+    """Fetch from all sources, dedup, score, notify (or only the given --stage s)."""
     from .pipeline import ProfileMissing, RunInProgress, run_once
 
+    bad = set(stage or ()) - set(progress.STAGES)
+    if bad:
+        raise typer.BadParameter(
+            f"unknown stage(s): {', '.join(sorted(bad))}; choose from {', '.join(progress.STAGES)}"
+        )
     util.setup_logging()
     settings = util.load_settings()
     _ensure_data_dir(settings)
@@ -191,7 +235,20 @@ def run(
         typer.echo("profile.yaml missing: run `stellenradar init` first", err=True)
         raise typer.Exit(code=1)
     try:
-        run_id = run_once(settings, cfg, profile, only_sources=set(source) if source else None, use_llm=not no_llm)
+        ask = (
+            _tty_token_prompt(settings.data_dir, cfg.kununu.token_wait_s)
+            if sys.stdin.isatty() and cfg.kununu.token_wait_s > 0
+            else None
+        )
+        run_id = run_once(
+            settings,
+            cfg,
+            profile,
+            only_sources=set(source) if source else None,
+            stages=set(stage) if stage else None,
+            use_llm=not no_llm,
+            ask_kununu_token=ask,
+        )
     except (RunInProgress, ProfileMissing) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc

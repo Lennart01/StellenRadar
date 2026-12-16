@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = "none"
     LLM_MODEL: str | None = None
     DISCORD_WEBHOOK_URL: str | None = None
-    # FlareSolverr instance for the Xing source (docker compose sets http://flaresolverr:8191).
+    # FlareSolverr fallback for Xing when Cloudflare challenges direct requests (docker compose sets http://flaresolverr:8191).
     FLARESOLVERR_URL: str = "http://localhost:8191"
     STELLENRADAR_DATA_DIR: Path = Path("data")
 
@@ -205,6 +205,7 @@ class KununuCfg(StrictModel):
     max_estimates_per_run: int = Field(default=50, ge=0)
     refresh_days: int = Field(default=30, ge=1)  # re-look-up a company after this many days
     request_delay_s: float = Field(default=3.0, ge=0)
+    token_wait_s: int = Field(default=600, ge=0)  # manual runs wait this long for a fresh token; 0: never wait
 
 
 class AppConfig(StrictModel):

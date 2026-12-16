@@ -26,6 +26,8 @@ sources:
   jobspy: {enabled: true, sites: [indeed], results_wanted: 50, hours_old: 168, max_titles: 3, search_delay_s: 15, proxies: []}
   # Own LinkedIn guest-API source with 429 retry and per-posting description fetch.
   # detail_max_per_run caps description fetches per run; 429s do not burn attempts.
+  # A page that stays throttled after 8 attempts is skipped (crawl truncated); LinkedIn
+  # stops only after 3 consecutive throttled requests.
   linkedin: {enabled: true, results_wanted: 50, hours_old: 168, max_titles: 3, search_delay_s: 15, detail_max_per_run: 100, proxies: []}
   # ATS boards (Greenhouse/Lever/Personio) run only when their list is non-empty.
   # Greenhouse board tokens, e.g. n26 (https://boards-api.greenhouse.io/v1/boards/n26/jobs)
@@ -42,8 +44,8 @@ sources:
   # location parameters, so results are filtered by the profile's search area.
   # Cloudflare-protected: set enabled: false if it blocks.
   stellenanzeigen: {enabled: true, max_titles: 3, max_pages: 3, search_delay_s: 5, detail_max_per_run: 40}
-  # Xing jobs through FlareSolverr (solves Cloudflare). Needs a running FlareSolverr at
-  # FLARESOLVERR_URL (.env; default http://localhost:8191, docker compose sets it).
+  # Xing jobs: direct requests; FlareSolverr (FLARESOLVERR_URL in .env) only as a fallback
+  # when Cloudflare challenges them.
   xing: {enabled: true, max_titles: 3, max_pages: 3, search_delay_s: 3, detail_max_per_run: 40}
 
 # A posting not seen again for this many days marks its job 'gone'.
@@ -85,6 +87,8 @@ llm:
 notify: {min_score: 75, max_per_run: 20}
 
 # kununu employer score + LLM salary estimate for LLM-rated jobs with a score above
-# score_above. Needs FlareSolverr (FLARESOLVERR_URL, same as xing): kununu sits behind an
-# AWS WAF challenge. Company lookups are cached for refresh_days; salary estimates need the LLM.
-kununu: {enabled: true, score_above: 50, max_companies_per_run: 20, max_estimates_per_run: 50, refresh_days: 30, request_delay_s: 3}
+# score_above. kununu sits behind an AWS WAF challenge and needs an `aws-waf-token` cookie
+# from your browser, pasted on the Runs page. Manual runs ask for a fresh one for up to
+# token_wait_s seconds (0: never wait); scheduled runs never wait. Company lookups are cached
+# for refresh_days; salary estimates need the LLM.
+kununu: {enabled: true, score_above: 50, max_companies_per_run: 20, max_estimates_per_run: 50, refresh_days: 30, request_delay_s: 3, token_wait_s: 600}

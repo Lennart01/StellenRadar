@@ -3,9 +3,18 @@
 {% block content %}
 <h1>Runs</h1>
 <form hx-post="/runs" hx-target="#run-result" hx-swap="innerHTML">
+  <fieldset class="run-stages">
+    <legend>Jobs to run</legend>
+    <input type="hidden" name="stages" value="">
+    {% for stage in stages %}
+    <label><input type="checkbox" name="stages" value="{{ stage }}" checked> {{ stage }}</label>
+    {% endfor %}
+  </fieldset>
   <button type="submit">Run now</button>
 </form>
 <div id="run-result" role="status" aria-live="polite"></div>
+<div id="kununu-prompt" hx-get="/kununu/prompt" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>
+{% include "partials/kununu_token.html" %}
 {% if run_active %}
 <div id="run-progress" hx-get="/runs/progress" hx-trigger="load, every 3s" hx-swap="outerHTML">
   <p class="meta">Reading run progress…</p>

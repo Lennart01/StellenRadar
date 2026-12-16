@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-ASSESS_PROMPT_VERSION = 2
+ASSESS_PROMPT_VERSION = 3
 
 JOB_DESC_MAX = 12_000
 CV_MAX = 8_000
@@ -24,6 +24,7 @@ reach and cannot do remotely is a poor match whatever the skills.
 Extract the structured fields faithfully from the posting. Use "unknown" when the posting does not say.
 key_requirements lists the main skills, qualifications, certificates or tools the posting requires.
 Salary fields are yearly gross EUR: multiply monthly amounts by 12; use null for hourly rates or when no salary is stated.
+Today's date is given in the user message; use it to judge posting recency and any relative time reference.
 """
 
 COVER_LETTER_SYSTEM = """\
@@ -53,6 +54,7 @@ def assess_user_prompt(
     cv_text: str,
     job_location: str = "",
     job_remote: str = "unknown",
+    today: str = "",
 ) -> str:
     return f"""## Candidate profile (YAML)
 {truncate(profile_text, 2000)}
@@ -65,6 +67,7 @@ Title: {job_title}
 Company: {job_company}
 Location: {job_location or "unknown"}
 Remote: {job_remote}
+Today's date: {today}
 
 Description:
 {truncate(job_description, JOB_DESC_MAX)}
