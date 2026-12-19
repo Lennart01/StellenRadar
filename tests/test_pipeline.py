@@ -65,6 +65,51 @@ def test_failing_details_stop_after_the_attempt_budget(settings, cfg, monkeypatc
 
 
 @respx.mock
+def test_confirmed_absence_marks_posting_and_job_gone_after_two_complete_misses(settings, cfg, monkeypatch):
+    monkeypatch.setattr(ba.time, "sleep", lambda *_: None)
+    full = json.loads((FIXTURES / "ba_search.json").read_text())
+    missing_ref = full["ergebnisliste"][0]["referenznummer"]
+    calls = {"n": 0}
+
+    def search(request):
+        calls["n"] += 1
+        items = full["ergebnisliste"] if calls["n"] == 1 else full["ergebnisliste"][1:]
+        return httpx.Response(
+            200, json=dict(full, ergebnisliste=items, maxErgebnisse=len(items))
+        )
+
+    respx.get(ba.SEARCH_URL).mock(side_effect=search)
+    respx.get(url__startswith=ba.DETAIL_URL).mock(return_value=httpx.Response(404))
+
+    def snapshot():
+        conn = util.get_conn(settings)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM postings").fetchone()[0]
+            row = conn.execute(
+                """SELECT p.status, p.missed_runs, j.status FROM postings p
+                   JOIN jobs j ON j.id = p.job_id WHERE p.source_id = ?""",
+                (missing_ref,),
+            ).fetchone()
+            return count, tuple(row)
+        finally:
+            conn.close()
+
+    first_run = pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    assert snapshot() == (5, ("active", 0, "active"))
+    assert json.loads(_run_row(settings, first_run)["stats_json"])["confirmed_gone"] == 0
+
+    pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    assert snapshot() == (5, ("active", 1, "active"))
+
+    third_run = pipeline.run_once(settings, cfg, PROFILE, use_llm=False)
+    assert snapshot() == (5, ("gone", 2, "gone"))
+    stats = json.loads(_run_row(settings, third_run)["stats_json"])
+    assert stats["confirmed_gone"] == 1
+    assert stats["per_source"]["arbeitsagentur"]["confirmed_gone"] == 1
+    assert calls["n"] == 3
+
+
+@respx.mock
 def test_unknown_source_filter_ends_the_run_partial(settings, cfg):
     cfg.sources.arbeitsagentur.enabled = False
     run_id = pipeline.run_once(settings, cfg, PROFILE, only_sources={"nope"}, use_llm=False)

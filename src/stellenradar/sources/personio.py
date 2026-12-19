@@ -11,7 +11,7 @@ from ..config import PersonioCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date
 from ..profile import Profile
-from .base import AreaFilter, SourceReport, get_with_retry
+from .base import AreaFilter, QueryCoverage, SourceReport, get_with_retry, query_key
 
 
 class PersonioSource:
@@ -26,7 +26,14 @@ class PersonioSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         area = AreaFilter(profile, self.report, self.name, strict=True)
+        planned: list[tuple[str, QueryCoverage]] = []
         for sub in self._cfg.companies:
+            key = query_key({"company": sub})
+            if key in self.report.queries:
+                continue
+            cov = self.report.queries.setdefault(key, QueryCoverage())
+            planned.append((sub, cov))
+        for sub, cov in planned:
             url = f"https://{sub}.jobs.personio.de/xml"
             try:
                 resp = get_with_retry(self._client, url, params={"language": "de"})
@@ -37,6 +44,11 @@ class PersonioSource:
                 continue
             positions = list(root.iter("position"))
             self.report.fetched += len(positions)
+            for pos in positions:
+                pos_id = self._text(pos.find("id"))
+                if pos_id:
+                    cov.seen.add(pos_id)
+            cov.complete = True
             for pos in positions:
                 posting = self._map_position(pos, sub)
                 if posting is None:

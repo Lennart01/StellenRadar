@@ -19,6 +19,7 @@ from stellenradar.profile import Profile
 from stellenradar.sources import karriere_bw as karriere_bw_mod
 from stellenradar.sources import make_http_client
 from stellenradar.sources.arbeitsagentur import SEARCH_URL, ArbeitsagenturSource
+from stellenradar.sources.base import query_key
 from stellenradar.sources.greenhouse import GreenhouseSource
 from stellenradar.sources.karriere_bw import KarriereBwSource
 from stellenradar.sources.lever import LeverSource
@@ -48,6 +49,29 @@ def test_arbeitsagentur_maps_items():
     for p in postings:
         assert p.title and p.company and p.url and p.source_id
         assert p.source == "arbeitsagentur"
+
+
+@respx.mock
+def test_arbeitsagentur_complete_query_records_seen_refs():
+    data = json.loads(_load("ba_search.json"))
+    data["maxErgebnisse"] = len(data["ergebnisliste"])
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, json=data))
+    src = ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg(page_size=5))
+    postings = list(src.fetch(PROFILE))
+    assert len(postings) == 5
+    assert len(src.report.queries) == 1
+    cov = next(iter(src.report.queries.values()))
+    assert cov.complete is True
+    assert cov.seen == {item["referenznummer"] for item in data["ergebnisliste"]}
+    assert src.report.truncated is False
+
+
+@respx.mock
+def test_arbeitsagentur_window_disables_absence_coverage():
+    respx.get(SEARCH_URL).mock(return_value=httpx.Response(200, json={"ergebnisliste": []}))
+    src = ArbeitsagenturSource(make_http_client(), ArbeitsagenturCfg(veroeffentlicht_seit_days=7))
+    list(src.fetch(PROFILE))
+    assert src.report.queries == {}
 
 
 @respx.mock
@@ -88,6 +112,37 @@ def test_greenhouse_keeps_the_search_area_and_drops_abroad():
         assert "berlin" in p.location_raw.casefold()
 
 
+@respx.mock
+def test_greenhouse_board_error_only_invalidates_that_board():
+    respx.get("https://boards-api.greenhouse.io/v1/boards/bad/jobs").mock(
+        return_value=httpx.Response(500)
+    )
+    respx.get("https://boards-api.greenhouse.io/v1/boards/good/jobs").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "jobs": [
+                    {
+                        "id": 1,
+                        "title": "Engineer",
+                        "company_name": "Acme",
+                        "absolute_url": "https://example.com/1",
+                        "location": {"name": "München"},
+                        "content": "",
+                    }
+                ]
+            },
+        )
+    )
+    src = GreenhouseSource(make_http_client(), GreenhouseCfg(boards=["bad", "good"]))
+    postings = list(src.fetch(PROFILE))
+    assert len(postings) == 1
+    bad = src.report.queries[query_key({"board": "bad"})]
+    good = src.report.queries[query_key({"board": "good"})]
+    assert bad.complete is False and bad.seen == set()
+    assert good.complete is True and good.seen == {"1"}
+
+
 def test_lever_maps():
     # leverdemo has no German locations, so the Germany filter drops everything
     # when fetching through the filter; verify mapping via _map_posting directly.
@@ -104,6 +159,9 @@ def test_lever_maps():
             return_value=httpx.Response(200, json=data)
         )
         assert list(src.fetch(PROFILE)) == []
+        cov = src.report.queries[query_key({"company": "leverdemo"})]
+        assert cov.complete is True
+        assert cov.seen == {str(item["id"]) for item in data if isinstance(item, dict) and item.get("id") is not None}
 
 
 def test_personio_maps():
@@ -117,6 +175,9 @@ def test_personio_maps():
     assert postings
     for p in postings:
         assert p.title and p.company and p.source_id
+    cov = src.report.queries[query_key({"company": "personio"})]
+    assert cov.complete is True
+    assert {p.source_id for p in postings} <= cov.seen
 
 
 @respx.mock
@@ -162,6 +223,8 @@ def test_arbeitsagentur_page1_error_recorded_not_raised(monkeypatch):
     postings = list(src.fetch(PROFILE))
     assert postings == []
     assert src.report.errors  # run accounting surfaces the failure
+    assert len(src.report.queries) == 1
+    assert next(iter(src.report.queries.values())).complete is False
 
 
 @respx.mock
@@ -222,6 +285,9 @@ def test_karriere_bw_pages_until_has_next_false(monkeypatch):
     assert src.report.errors == []
     assert src.report.fetched == src.report.yielded == 10
     assert len(respx.calls) == 2
+    cov = src.report.queries[query_key({"stock": "all"})]
+    assert cov.complete is True
+    assert cov.seen == {p.source_id for p in postings}
 
 
 @respx.mock
@@ -236,6 +302,7 @@ def test_karriere_bw_error_mid_crawl_is_recorded_as_partial(monkeypatch):
     postings = list(src.fetch(KB_PROFILE))
     assert len(postings) == 5
     assert len(src.report.errors) == 1 and "page 2" in src.report.errors[0]
+    assert src.report.queries[query_key({"stock": "all"})].complete is False
 
 
 @respx.mock
@@ -654,6 +721,24 @@ def test_stellenanzeigen_transient_server_error_recovers_on_retry(monkeypatch):
     assert src.report.errors == []
 
 
+def test_stellenanzeigen_short_last_page_is_complete(monkeypatch):
+    html = (
+        '<div class="jat-wrapper" data-jobid="SDE-1">'
+        '<a class="jat-position-title-link" href="/job/redakteur-pforzheim-sde-1/">Redakteur</a>'
+        '<span class="jat-company-name-text">Acme</span>'
+        '<span class="jat-locations-text">Pforzheim</span></div>'
+    )
+    session = _FakeSession([(200, html), (404, "")])
+    src = _stellenanzeigen(monkeypatch, session, max_pages=3)
+    postings = list(src.fetch(SA_PROFILE))
+    assert len(postings) == 1
+    assert len(session.calls) == 2
+    cov = src.report.queries[query_key({"fulltext": "Redakteur"})]
+    assert cov.complete is True
+    assert cov.seen == {"sde-1"}
+    assert src.report.truncated is False
+
+
 def test_stellenanzeigen_truncated_crawl_is_flagged(monkeypatch):
     # every page brings cards the crawler has not seen: max_pages cuts the crawl short
     pages = [
@@ -664,6 +749,7 @@ def test_stellenanzeigen_truncated_crawl_is_flagged(monkeypatch):
     src = _stellenanzeigen(monkeypatch, session, max_pages=2)
     list(src.fetch(SA_PROFILE))
     assert src.report.truncated is True
+    assert src.report.queries[query_key({"fulltext": "Redakteur"})].complete is False
 
 
 def _xing_card(i: int) -> str:
@@ -674,6 +760,29 @@ def _xing_card(i: int) -> str:
     )
 
 
+def test_xing_cross_query_dedup_does_not_stop_a_later_query(monkeypatch):
+    profile = Profile(target_titles=["A", "B"], locations=[{"wo": "Stuttgart", "umkreis_km": 50}])
+    pages = [
+        "".join(_xing_card(i) for i in range(20)),
+        "".join(_xing_card(i) for i in range(20, 22)),
+        "".join(_xing_card(i) for i in range(20)),
+        _xing_card(30),
+    ]
+    session = _FakeSession([(200, page) for page in pages])
+    src = _xing(monkeypatch, session, max_pages=3)
+    postings = list(src.fetch(profile))
+
+    assert len(session.calls) == 4
+    assert len(postings) == 23
+    assert "xing-1030" in {p.source_id for p in postings}
+    q1 = src.report.queries[query_key({"keywords": "A", "location": "Stuttgart", "radius": 50})]
+    q2 = src.report.queries[query_key({"keywords": "B", "location": "Stuttgart", "radius": 50})]
+    assert q1.complete is True and q2.complete is True
+    assert q1.seen == {f"xing-{1000 + i}" for i in range(22)}
+    assert q2.seen == {f"xing-{1000 + i}" for i in range(20)} | {"xing-1030"}
+    assert src.report.truncated is False
+
+
 def test_xing_full_last_page_marks_crawl_truncated(monkeypatch):
     page = "".join(_xing_card(i) for i in range(20))
     src = _xing(monkeypatch, _FakeSession([(200, page)]), max_pages=1)
@@ -682,12 +791,14 @@ def test_xing_full_last_page_marks_crawl_truncated(monkeypatch):
     assert src.report.truncated is True
     assert any("max_pages=1 reached" in w for w in src.report.warnings)
     assert postings[0].title == "R&D Redakteur"
+    assert next(iter(src.report.queries.values())).complete is False
 
 
 def test_xing_short_page_is_not_truncated(monkeypatch):
     src = _xing(monkeypatch, _FakeSession([(200, _xing_card(1))]), max_pages=1)
     list(src.fetch(XING_PROFILE))
     assert src.report.truncated is False
+    assert next(iter(src.report.queries.values())).complete is True
 
 
 def test_xing_title_is_not_double_unescaped():

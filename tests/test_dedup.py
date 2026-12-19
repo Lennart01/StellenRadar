@@ -164,7 +164,14 @@ def test_mark_gone(conn, now):
     old = _iso(days=30)
     conn.execute("UPDATE postings SET last_seen_at = ? WHERE 1=1", (old,))
     conn.execute("UPDATE jobs SET last_seen_at = ? WHERE 1=1", (old,))
-    mark_gone(conn, now, gone_after_days=7, scraper_gone_after_days=45, healthy_sources={"arbeitsagentur"})
+    mark_gone(
+        conn,
+        now,
+        gone_after_days=7,
+        scraper_gone_after_days=45,
+        healthy_sources={"arbeitsagentur"},
+        complete_sources={"arbeitsagentur"},
+    )
     assert conn.execute("SELECT status FROM postings").fetchone()[0] == "gone"
     assert conn.execute("SELECT status FROM jobs").fetchone()[0] == "gone"
 

@@ -27,7 +27,14 @@ from ..dedup import apply_description
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, squeeze_blank_lines
 from ..profile import Profile, search_titles
-from .base import AreaFilter, SourceReport, is_cloudflare_challenge, pending_detail_rows
+from .base import (
+    AreaFilter,
+    QueryCoverage,
+    SourceReport,
+    is_cloudflare_challenge,
+    pending_detail_rows,
+    query_key,
+)
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response as SaResponse
@@ -108,7 +115,14 @@ class StellenanzeigenSource:
     def _crawl(self, titles: list[str], area: AreaFilter) -> Iterator[Posting]:
         seen_ids: set[str] = set()
         first_request = True
+        planned: list[tuple[str, QueryCoverage]] = []
         for title in titles:
+            key = query_key({"fulltext": title})
+            if key in self.report.queries:
+                continue
+            cov = self.report.queries.setdefault(key, QueryCoverage())
+            planned.append((title, cov))
+        for title, cov in planned:
             for page in range(1, self._cfg.max_pages + 1):
                 if not first_request:
                     time.sleep(self._cfg.search_delay_s)
@@ -117,17 +131,21 @@ class StellenanzeigenSource:
                 if html is None:
                     return
                 if html == "":
+                    cov.complete = True
                     break  # search page does not exist: nothing more for this title
                 cards = parse_cards(html)
                 self.report.fetched += len(cards)
-                new_cards = [c for c in cards if c.source_id not in seen_ids]
-                for card in new_cards:
+                page_new = [c for c in cards if c.source_id not in cov.seen]
+                cov.seen.update(c.source_id for c in cards)
+                for card in page_new:
+                    if card.source_id in seen_ids:
+                        continue
                     seen_ids.add(card.source_id)
                     if not area.keep(card):
                         continue
                     self.report.yielded += 1
                     yield card
-                if not new_cards:
+                if not page_new:
                     if page == self._cfg.max_pages and len(cards) > 0:
                         # a full page that yielded no new cards at max_pages: the crawl
                         # stopped early and later pages may hold unseen postings
@@ -135,6 +153,8 @@ class StellenanzeigenSource:
                         self.report.warnings.append(
                             f"stellenanzeigen: max_pages={self._cfg.max_pages} reached for '{title}'; crawl truncated"
                         )
+                    else:
+                        cov.complete = True
                     break
             else:
                 # no break: every page brought new cards, so more results may exist beyond max_pages

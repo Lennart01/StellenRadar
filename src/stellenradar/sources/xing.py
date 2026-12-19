@@ -29,8 +29,8 @@ from ..dedup import apply_description
 from ..flaresolverr import FlareSolverrError, flare_get
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md, parse_date, squeeze_blank_lines
-from ..profile import Profile, effective_searches
-from .base import SourceReport, is_cloudflare_challenge, pending_detail_rows
+from ..profile import Profile, SearchQuery, effective_searches
+from .base import QueryCoverage, SourceReport, is_cloudflare_challenge, pending_detail_rows, query_key
 
 log = logging.getLogger(__name__)
 
@@ -118,19 +118,25 @@ class XingSource:
         external_skipped = 0
         first_request = True
         try:
+            planned: list[tuple[SearchQuery, dict[str, object], QueryCoverage]] = []
             for search in effective_searches(profile, self._cfg.max_titles):
+                params: dict[str, object] = {"keywords": search.was}
+                if search.remote:
+                    params.update(location="Germany", remoteOption=REMOTE_OPTION)
+                else:
+                    params.update(location=search.wo, radius=search.umkreis_km)
+                key = query_key(params)
+                if key in self.report.queries:
+                    continue
+                cov = self.report.queries.setdefault(key, QueryCoverage())
+                planned.append((search, params, cov))
+            for search, params, cov in planned:
                 where = "Germany (remote)" if search.remote else search.wo
                 for page in range(1, self._cfg.max_pages + 1):
                     if not first_request:
                         time.sleep(self._cfg.search_delay_s)
                     first_request = False
-                    params: dict[str, object] = {"keywords": search.was}
-                    if search.remote:
-                        params.update(location="Germany", remoteOption=REMOTE_OPTION)
-                    else:
-                        params.update(location=search.wo, radius=search.umkreis_km)
-                    params["page"] = page
-                    html = self._get(f"{SEARCH_URL}?{urlencode(params)}")
+                    html = self._get(f"{SEARCH_URL}?{urlencode({**params, 'page': page})}")
                     if html is None:
                         return
                     cards, external = parse_cards(html)
@@ -139,12 +145,15 @@ class XingSource:
                             card.remote = True
                     external_skipped += external
                     self.report.fetched += len(cards) + external
-                    new_cards = [c for c in cards if c.source_id not in seen_ids]
-                    for card in new_cards:
+                    page_new = [c for c in cards if c.source_id not in cov.seen]
+                    cov.seen.update(c.source_id for c in cards)
+                    for card in page_new:
+                        if card.source_id in seen_ids:
+                            continue
                         seen_ids.add(card.source_id)
                         self.report.yielded += 1
                         yield card
-                    if len(cards) + external < PAGE_SIZE or not new_cards:
+                    if len(cards) + external < PAGE_SIZE or not page_new:
                         if page == self._cfg.max_pages and len(cards) + external >= PAGE_SIZE:
                             # a full page that yielded no new cards at max_pages: the crawl
                             # stopped early and later pages may hold unseen postings
@@ -152,6 +161,8 @@ class XingSource:
                             self.report.warnings.append(
                                 f"xing: max_pages={self._cfg.max_pages} reached for '{search.was}' in {where}; crawl truncated"
                             )
+                        else:
+                            cov.complete = True
                         break
                 else:
                     # no break: every page was full, so more results exist beyond max_pages

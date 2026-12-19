@@ -11,7 +11,7 @@ from ..config import LeverCfg
 from ..models import Posting, SourceKind
 from ..normalize import html_to_md
 from ..profile import Profile
-from .base import AreaFilter, SourceReport, get_with_retry
+from .base import AreaFilter, QueryCoverage, SourceReport, get_with_retry, query_key
 
 
 class LeverSource:
@@ -26,7 +26,14 @@ class LeverSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         area = AreaFilter(profile, self.report, self.name, strict=True)
+        planned: list[tuple[str, QueryCoverage]] = []
         for entry in self._cfg.companies:
+            key = query_key({"company": entry})
+            if key in self.report.queries:
+                continue
+            cov = self.report.queries.setdefault(key, QueryCoverage())
+            planned.append((entry, cov))
+        for entry, cov in planned:
             eu = entry.startswith("eu:")
             company = entry[3:] if eu else entry
             host = "api.eu.lever.co" if eu else "api.lever.co"
@@ -45,6 +52,10 @@ class LeverSource:
                 self.report.errors.append(f"{entry}: unexpected response (not a list)")
                 continue
             self.report.fetched += len(data)
+            for item in data:
+                if isinstance(item, dict) and item.get("id") is not None:
+                    cov.seen.add(str(item["id"]))
+            cov.complete = True
             for item in data:
                 posting = self._map_posting(item, company)
                 if posting is None:

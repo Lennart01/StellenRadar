@@ -14,7 +14,7 @@ from . import progress, util
 from .config import AppConfig, Settings
 from .dedup import upsert_posting
 from .geo import SearchArea
-from .ghost import mark_gone, recount_reposts, update_ghosts
+from .ghost import mark_gone, reconcile_absent, recount_reposts, update_ghosts
 from .matching.score import rescore
 from .profile import Profile, effective_searches
 from .sources import build_sources, make_http_client
@@ -159,6 +159,7 @@ def run_once(
         "repost": 0,
         "repost_events": 0,
         "seen": 0,
+        "confirmed_gone": 0,
         "blocked": 0,
         "assessed": 0,
         "notified": 0,
@@ -202,12 +203,14 @@ def run_once(
 
         ba_source = next((s for s in sources if isinstance(s, ArbeitsagenturSource)), None)
         karriere_source = next((s for s in sources if isinstance(s, KarriereBwSource)), None)
-        # Sources that crawled without error this run: only their postings may become gone.
+        # Truncated crawls count for the 45-day scraper window only; complete
+        # sources also count for the shorter API/ATS window.
         healthy: set[str] = set()
+        complete: set[str] = set()
 
         cv_text = util.read_cv_text(settings)
         for source in fetch_sources:
-            counts = {"new": 0, "attached": 0, "repost": 0, "seen": 0}
+            counts = {"new": 0, "attached": 0, "repost": 0, "seen": 0, "confirmed_gone": 0}
             postings = []
             fetch_failed = False
             progress.add_item(run_id, "fetch", source.name, progress.RUNNING)
@@ -228,6 +231,7 @@ def run_once(
                 error=errors.get(source.name, "") if fetch_failed else "",
             )
             failed_details: list[str] = []
+            report = getattr(source, "report", None)
             try:
                 if ba_source is not None and source is ba_source and postings:
                     ba_source.enrich_descriptions(postings)
@@ -248,7 +252,14 @@ def run_once(
                         "UPDATE postings SET desc_attempts = desc_attempts + 1 WHERE source = ? AND source_id = ?",
                         (source.name, source_id),
                     )
+                confirmed = (
+                    reconcile_absent(conn, source.name, report.queries, cfg.ghost.gone_after_misses)
+                    if report is not None and report.queries
+                    else 0
+                )
                 conn.commit()
+                counts["confirmed_gone"] = confirmed
+                stats["confirmed_gone"] += confirmed
                 # Block and score immediately after the commit: a crash or restart
                 # before the final rescore must not leave visible, unscored jobs.
                 if postings:
@@ -258,7 +269,6 @@ def run_once(
                     conn.rollback()
                 errors[source.name] = "; ".join(filter(None, [errors.get(source.name), repr(exc)]))
                 log.warning("source %s upsert failed: %r", source.name, exc)
-            report = getattr(source, "report", None)
             entry = {**counts}
             if report is not None:
                 entry["fetched"] = report.fetched
@@ -286,8 +296,8 @@ def run_once(
                 detail=str(len(postings)),
                 error=errors.get(source.name, ""),
             )
-            # A truncated crawl proves nothing about postings it did not reach.
-            if not errors.get(source.name) and not getattr(report, "truncated", False):
+            # Truncated crawls count for the 45-day scraper window only.
+            if not errors.get(source.name):
                 if report is not None and report.yielded == 0:
                     # A source that ran without error but yielded nothing proves nothing
                     # either: only a profile that yields no searches can reach the network
@@ -302,7 +312,10 @@ def run_once(
                     )
                 else:
                     # JobSpy stores the site name ("indeed") as the posting source.
-                    healthy.update(cfg.sources.jobspy.sites if source.name == "jobspy" else {source.name})
+                    names = cfg.sources.jobspy.sites if source.name == "jobspy" else {source.name}
+                    healthy.update(names)
+                    if not getattr(report, "truncated", False):
+                        complete.update(names)
 
         # Description enrichment (LinkedIn/stellenanzeigen/Xing). Each scraper
         # reports its own pending total through its SourceReport; the step shows
@@ -348,7 +361,9 @@ def run_once(
             after_reposts = conn.execute("SELECT COALESCE(SUM(repost_count), 0) FROM jobs").fetchone()[0]
             stats["repost"] = after_reposts - before_reposts
 
-            mark_gone(conn, seen_at, cfg.ghost.gone_after_days, cfg.ghost.scraper_gone_after_days, healthy)
+            mark_gone(
+                conn, seen_at, cfg.ghost.gone_after_days, cfg.ghost.scraper_gone_after_days, healthy, complete
+            )
             update_ghosts(conn)
             conn.commit()
 

@@ -14,7 +14,7 @@ from ..config import ArbeitsagenturCfg
 from ..models import MAX_DESC_ATTEMPTS, Posting, SourceKind
 from ..normalize import parse_date
 from ..profile import Profile, SearchQuery, effective_searches
-from .base import SourceReport, cap_details, get_with_retry
+from .base import QueryCoverage, SourceReport, cap_details, get_with_retry, query_key
 
 log = logging.getLogger(__name__)
 
@@ -56,16 +56,25 @@ class ArbeitsagenturSource:
     def fetch(self, profile: Profile) -> Iterator[Posting]:
         self.report = SourceReport()
         seen_refs: set[str] = set()
+        planned: list[tuple[SearchQuery, int]] = []
         for search in effective_searches(profile, self._cfg.max_titles):
             for angebotsart in angebotsarten(profile):
-                yield from self._search(search, angebotsart, seen_refs, profile.block_zeitarbeit)
+                if self._cfg.veroeffentlicht_seit_days is None:
+                    params = self._params(search, angebotsart, profile.block_zeitarbeit)
+                    key = query_key({k: v for k, v in params.items() if k != "size"})
+                    if key in self.report.queries:
+                        continue
+                    self.report.queries.setdefault(key, QueryCoverage())
+                planned.append((search, angebotsart))
+        for search, angebotsart in planned:
+            yield from self._search(search, angebotsart, seen_refs, profile.block_zeitarbeit)
 
-    def _search(
-        self, search: SearchQuery, angebotsart: int, seen_refs: set[str], block_zeitarbeit: bool
-    ) -> Iterator[Posting]:
-        was = search.was
-        wo = "Deutschland (remote)" if search.remote else search.wo
-        params: dict[str, str | int] = {"was": was, "angebotsart": angebotsart, "size": self._cfg.page_size}
+    def _params(self, search: SearchQuery, angebotsart: int, block_zeitarbeit: bool) -> dict[str, str | int]:
+        params: dict[str, str | int] = {
+            "was": search.was,
+            "angebotsart": angebotsart,
+            "size": self._cfg.page_size,
+        }
         if search.remote:
             params["homeoffice"] = HOMEOFFICE_REMOTE  # no wo: Germany-wide
         else:
@@ -77,6 +86,16 @@ class ArbeitsagenturSource:
         if block_zeitarbeit:
             params["zeitarbeit"] = "false"
             params["pav"] = "false"
+        return params
+
+    def _search(
+        self, search: SearchQuery, angebotsart: int, seen_refs: set[str], block_zeitarbeit: bool
+    ) -> Iterator[Posting]:
+        was = search.was
+        wo = "Deutschland (remote)" if search.remote else search.wo
+        params = self._params(search, angebotsart, block_zeitarbeit)
+        key = query_key({k: v for k, v in params.items() if k != "size"})
+        cov = self.report.queries.get(key)
         page = 1
         fetched = 0  # this search only: report.fetched accumulates over all searches
         while page <= self._cfg.max_pages:
@@ -93,12 +112,16 @@ class ArbeitsagenturSource:
                 return
             ergebnisse = data.get("ergebnisliste")
             if not ergebnisse:
+                if cov is not None:
+                    cov.complete = True
                 return  # pages past the end omit the key
             self.report.fetched += len(ergebnisse)
             fetched += len(ergebnisse)
             max_ergebnisse = data.get("maxErgebnisse") or 0
             for item in ergebnisse:
                 ref = item.get("referenznummer")
+                if ref and cov is not None:
+                    cov.seen.add(str(ref))
                 if not ref or ref in seen_refs:
                     continue
                 seen_refs.add(ref)
@@ -110,6 +133,8 @@ class ArbeitsagenturSource:
             # gateway may cap `size` below our request, and an early stop reported as
             # healthy would let the pipeline ghost-mark the unfetched postings.
             if max_ergebnisse and fetched >= max_ergebnisse:
+                if cov is not None:
+                    cov.complete = True
                 return
             if page == self._cfg.max_pages:
                 # max_pages exhausted with results still ahead: a truncated crawl

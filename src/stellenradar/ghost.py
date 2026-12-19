@@ -5,15 +5,70 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from .normalize import parse_date
 from .util import parse_iso
+
+if TYPE_CHECKING:
+    from .sources.base import QueryCoverage
 
 _POOL_TITLE = re.compile(
     r"talent\s*-?\s*pool|talentpool|initiativbewerbung|(bewerber|kandidaten)\s*-?\s*pool",
     re.IGNORECASE,
 )
+
+
+def reconcile_absent(
+    conn: sqlite3.Connection, source: str, queries: Mapping[str, QueryCoverage], gone_after_misses: int
+) -> int:
+    """Confirmed-absence bookkeeping for one source after its upserts; returns postings newly marked gone."""
+    observed: set[str] = set().union(*(q.seen for q in queries.values()))
+    evidence = {k for k, q in queries.items() if q.complete and q.seen}
+
+    for key, cov in queries.items():
+        conn.executemany(
+            """INSERT OR IGNORE INTO posting_queries (posting_id, query_key)
+               SELECT id, ? FROM postings WHERE source = ? AND source_id = ?""",
+            ((key, source, sid) for sid in cov.seen),
+        )
+
+    conn.executemany(
+        "UPDATE postings SET missed_runs = 0 WHERE source = ? AND source_id = ? AND missed_runs <> 0",
+        ((source, sid) for sid in observed),
+    )
+
+    rows = conn.execute(
+        """SELECT p.id, p.source_id, p.missed_runs, pq.query_key
+           FROM postings p JOIN posting_queries pq ON pq.posting_id = p.id
+           WHERE p.source = ? AND p.status = 'active'""",
+        (source,),
+    ).fetchall()
+    grouped: dict[int, tuple[int, set[str]]] = {}
+    for posting_id, source_id, missed_runs, key in rows:
+        if source_id in observed:
+            continue
+        entry = grouped.get(posting_id)
+        if entry is None:
+            grouped[posting_id] = (missed_runs, {key})
+        else:
+            entry[1].add(key)
+
+    misses: list[tuple[int, int]] = []
+    for posting_id, (old_missed_runs, keys) in grouped.items():
+        planned = keys & queries.keys()
+        if planned and planned <= evidence:
+            misses.append((posting_id, old_missed_runs))
+
+    conn.executemany(
+        """UPDATE postings SET missed_runs = missed_runs + 1,
+           status = CASE WHEN missed_runs + 1 >= ? THEN 'gone' ELSE status END
+           WHERE id = ?""",
+        ((gone_after_misses, posting_id) for posting_id, _ in misses),
+    )
+    return sum(old_missed_runs + 1 >= gone_after_misses for _, old_missed_runs in misses)
 
 
 def mark_gone(
@@ -22,25 +77,37 @@ def mark_gone(
     gone_after_days: int,
     scraper_gone_after_days: int,
     healthy_sources: set[str],
+    complete_sources: set[str],
 ) -> None:
     """Postings not seen for their kind's window become gone; jobs without active postings too.
 
-    Only postings of `healthy_sources` (sources that crawled without error in
-    this run) are eligible: absence after a failed or partial crawl is not
-    evidence that the posting is gone. Scraper postings (LinkedIn/Indeed) use
-    a longer window: portals re-list jobs slowly, so absence means less there
-    than for API/ATS sources.
+    `healthy_sources` had no errors and at least one yielded posting: scraper
+    postings use the longer window, with truncation tolerated. `complete_sources`
+    additionally reached the end of their crawl: API/ATS postings use the shorter
+    window. Failed and zero-yield sources provide no day-based evidence.
     """
     cutoff_api = (_parse(now) - timedelta(days=gone_after_days)).isoformat(timespec="seconds")
     cutoff_scraper = (_parse(now) - timedelta(days=scraper_gone_after_days)).isoformat(timespec="seconds")
+    clauses: list[str] = []
+    params: list[str] = []
     if healthy_sources:
         sources = sorted(healthy_sources)
         placeholders = ", ".join("?" * len(sources))
+        clauses.append(f"(source_kind = 'scraper' AND last_seen_at < ? AND source IN ({placeholders}))")
+        params.append(cutoff_scraper)
+        params.extend(sources)
+    if complete_sources:
+        sources = sorted(complete_sources)
+        placeholders = ", ".join("?" * len(sources))
+        clauses.append(f"(source_kind <> 'scraper' AND last_seen_at < ? AND source IN ({placeholders}))")
+        params.append(cutoff_api)
+        params.extend(sources)
+    if clauses:
+        where = " OR ".join(clauses)
         conn.execute(
-            f"""UPDATE postings SET status = 'gone' WHERE status = 'active' AND last_seen_at <
-                CASE source_kind WHEN 'scraper' THEN ? ELSE ? END
-                AND source IN ({placeholders})""",
-            (cutoff_scraper, cutoff_api, *sources),
+            f"""UPDATE postings SET status = 'gone'
+                WHERE status = 'active' AND ({where})""",
+            params,
         )
     conn.execute(
         """UPDATE jobs SET status = 'gone'

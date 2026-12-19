@@ -161,6 +161,7 @@ class SourcesCfg(StrictModel):
 class GhostCfg(StrictModel):
     gone_after_days: int = Field(default=7, ge=1)
     scraper_gone_after_days: int = Field(default=45, ge=1)
+    gone_after_misses: int = Field(default=2, ge=1)
 
 
 class LLMCfg(StrictModel):

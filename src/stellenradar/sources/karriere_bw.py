@@ -19,7 +19,7 @@ from ..config import KarriereBwCfg
 from ..models import MAX_DESC_ATTEMPTS, MIN_DESCRIPTION_CHARS, Posting, SourceKind
 from ..normalize import html_to_md, squeeze_blank_lines
 from ..profile import Profile
-from .base import AreaFilter, SourceReport, cap_details, get_with_retry
+from .base import AreaFilter, QueryCoverage, SourceReport, cap_details, get_with_retry, query_key
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class KarriereBwSource:
 
     def _crawl(self, area: AreaFilter) -> Iterator[Posting]:
         seen_ids: set[str] = set()
+        cov = self.report.queries.setdefault(query_key({"stock": "all"}), QueryCoverage())
         for page in range(1, self._cfg.max_pages + 1):
             if page > 1:
                 time.sleep(PAGE_SLEEP_S)
@@ -71,6 +72,8 @@ class KarriereBwSource:
                 return
             self.report.fetched += len(listings)
             for item in listings:
+                if isinstance(item, dict) and item.get("id") is not None:
+                    cov.seen.add(str(item["id"]))
                 posting = self._map_item(item)
                 if posting is None or posting.source_id in seen_ids:
                     continue
@@ -81,6 +84,7 @@ class KarriereBwSource:
                 yield posting
             pagination = data.get("pagination")
             if not (isinstance(pagination, dict) and pagination.get("has_next")):
+                cov.complete = True
                 return
         # same handling as every paged source: a truncated crawl is a warning, and it
         # proves nothing about the postings it did not reach (no mark_gone evidence)

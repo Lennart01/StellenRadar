@@ -118,6 +118,15 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
       error TEXT, created_at TEXT NOT NULL
     );
     """,
+    # 7: per-query coverage for confirmed-absence gone detection
+    """
+    ALTER TABLE postings ADD COLUMN missed_runs INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE posting_queries (
+      posting_id INTEGER NOT NULL REFERENCES postings(id),
+      query_key TEXT NOT NULL,
+      PRIMARY KEY (posting_id, query_key)
+    ) WITHOUT ROWID;
+    """,
 ]
 
 

@@ -50,7 +50,10 @@ sources:
 
 # A posting not seen again for this many days marks its job 'gone'.
 # Scraper postings use the longer window (portals re-list slowly).
-ghost: {gone_after_days: 7, scraper_gone_after_days: 45}
+# A posting missing from N consecutive complete searches that previously returned it
+# (gone_after_misses) is gone sooner; time-windowed searches (LinkedIn, Indeed, BA with
+# veroeffentlicht_seit_days) rely on the day windows only.
+ghost: {gone_after_days: 7, scraper_gone_after_days: 45, gone_after_misses: 2}
 
 # LLM assessments run through an OpenAI-compatible endpoint (LLM_BASE_URL / LLM_API_KEY /
 # LLM_MODEL in .env); every active, unblocked job with a description is a candidate.

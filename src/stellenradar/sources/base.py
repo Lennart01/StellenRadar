@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -23,6 +24,16 @@ def is_cloudflare_challenge(html: str) -> bool:
 
 
 @dataclass
+class QueryCoverage:
+    """One planned search of a run: what it returned and whether it reached the end."""
+
+    # source_ids of every result item, before mapping drops, area filter and cross-query dedup
+    seen: set[str] = field(default_factory=set)
+    # ran to the end of its result list without error or truncation
+    complete: bool = False
+
+
+@dataclass
 class SourceReport:
     """Per-run fetch accounting filled by every source adapter."""
 
@@ -31,10 +42,17 @@ class SourceReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     truncated: bool = False  # crawl stopped at max_pages with more results pending
+    # Planned searches by query_key; empty: source gives no absence evidence.
+    queries: dict[str, QueryCoverage] = field(default_factory=dict)
     # Live progress for the Runs page (set by the pipeline when it reports this
     # source's fetch); optional because adapters are constructed in tests.
     progress_run_id: int | None = None
     progress_step: str = "fetch"
+
+
+def query_key(params: Mapping[str, object]) -> str:
+    """Stable identity of one search: its request parameters without paging."""
+    return json.dumps(params, sort_keys=True, ensure_ascii=False, default=str)
 
 
 class AreaFilter:
